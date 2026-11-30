@@ -17,10 +17,10 @@ Items marked `open` below are the ones the agent left for a human decision.
 The check script reads and rewrites this block. Keep the format.
 
 ```upstream
-lavish-axi: 0.1.98
+lavish-axi: 0.1.100
 axi-sdk-js: 0.1.14
-axi-spec: 039ebe11a0c8
-reviewed: 2026-11-23
+axi-spec: a553ff177210
+reviewed: 2026-11-30
 ```
 
 | Source | What it is | Where the check reads it |
@@ -78,8 +78,10 @@ Declined items stay declined. They are recorded so the same question is not re-a
 | Run the shared server from the state dir, not the caller's folder | lavish-axi 0.1.98 | adopted | Reproduced on Kaya: started from a mounted disk, the server kept that disk from ejecting ("Resource busy") though no review was on it, and it pinned deleted worktrees the same way. The state dir is handed to it absolute, so a relative `KAYA_STATE_DIR` still means the same folder |
 | Stop discovery from retiring the kept server through a proxy alias | lavish-axi 0.1.98 | adapted | Kaya has no proxy aliases, but it trusted whatever answered at a recorded address. Reproduced: a leftover per-file record handed out another review's URL and `kaya stop` took that review down; a leftover shared-server record in another state folder made `kaya stop --all` shut that folder's server. Discovery now checks the answering server's file or process id |
 | Ignore HTML comments when reading the artifact title | lavish-axi 0.1.98 | adapted | Kaya reads the title only to decide whether to name the tab after the file. Reproduced: a `<title>` in a comment, or inside an inline SVG diagram, left the tab showing the bare address. The same scan puts Kaya's title and dark default in the real `<head>`, never inside a comment that mentions one |
+| Discover the server on loopback only unless the interface sweep is enabled | lavish-axi 0.1.99 | already had | Kaya never sweeps network interfaces: it probes only the address its own record names, and it only ever records and listens on 127.0.0.1. Observed with every outbound connection logged: open from cold, list and stop all connected to 127.0.0.1 and nothing else |
 | Navigate the artifact frame from one place | lavish-axi 0.1.93 | declined | Not applicable: Kaya serves the artifact as the page, there is no frame |
 | Skip unresolved Tailscale binaries | lavish-axi 0.1.96 | declined | Kaya is local-only and never probes Tailscale |
+| Public session URL origin for links through a reverse proxy (`LAVISH_AXI_PUBLIC_URL`) | lavish-axi 0.1.100 | declined | Kaya is loopback-only by design, like the declined Tailscale binding and allowed-hosts setting: a proxied link needs a non-loopback host let past the DNS-rebinding check, and that server can read local files |
 | Design reference: Lavish modifies served files | lavish-axi 0.1.92 | declined | Playbook content, declined with playbooks; Kaya's README already says it injects an overlay |
 | Excalidraw libraries in the whiteboard | lavish-axi 0.1.85 | declined | Whiteboard itself is declined |
 | Fatal render detection (`artifact_failures`) | lavish-axi | open | Not yet reviewed in depth |
