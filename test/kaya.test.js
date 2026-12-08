@@ -1415,7 +1415,7 @@ describe('flow diagrams follow lavish-axi 0.1.98', () => {
       'diagrams (flows, architecture, state, concepts):', 'hand-authored inline <svg>, not Mermaid',
       'Use Mermaid only when', 'follows the light or dark background',
       "An exported HTML artifact embeds it in Mermaid's default light theme",
-      "a Markdown file exported with the review page's Export standalone HTML embeds it", "in Mermaid's dark theme.",
+      "a Markdown file exported with `kaya export` or the review page's", "Export standalone HTML embeds it in Mermaid's dark theme.",
       'viewBox and width:100%',
       'currentColor', 'stable id and a <title>', 'Do not build boxes and arrows from divs',
       'light, dark and at phone width',
