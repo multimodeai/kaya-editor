@@ -1,7 +1,8 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, extname, resolve } from 'node:path';
+import { basename, dirname, extname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { prerenderMermaid } from './mermaid.js';
+import { markdownDocument } from './markdown.js';
 
 const vendorRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../vendor');
 const vendorFiles = {
@@ -106,7 +107,11 @@ export async function inlineAssets(inputHtml, sourceFile) {
 }
 
 export async function exportHtml(sourceFile, outputFile = `${sourceFile.replace(/\.html?$/i, '')}.offline.html`) {
-  const html = readFileSync(resolve(sourceFile), 'utf8');
+  const raw = readFileSync(resolve(sourceFile), 'utf8');
+  // Markdown goes through the same conversion as the review page's Export button,
+  // so the file comes out rendered (with diagrams), not as raw Markdown source.
+  const isMd = /\.(md|markdown)$/i.test(sourceFile);
+  const html = isMd ? markdownDocument(raw, basename(sourceFile)) : raw;
   const output = await inlineAssets(html, sourceFile);
   writeFileSync(resolve(outputFile), output);
   return resolve(outputFile);

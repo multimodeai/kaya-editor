@@ -529,6 +529,25 @@ describe('Kaya offline export', () => {
     const exported = await (await fetch(`${server.address()}__kaya/export`)).text();
     expect(exported).toMatch(/\.node rect[^{]*\{fill:#1f2020/i);   // Mermaid's dark theme node fill
   }, 30000);
+
+  it('exports a Markdown file as rendered HTML with diagrams, not raw Markdown', async () => {
+    // Regression: `kaya export spec.md` wrote the raw Markdown source. It must now
+    // convert through the same path as the review page's Export button.
+    const { directory } = fixture();
+    const file = join(directory, 'spec.md');
+    writeFileSync(file, '# Spec\n\n## Must do\n\n- Ship the thing\n\n```mermaid\nflowchart TD\nA[Start] --> B[Finish]\n```\n');
+    const outFile = join(directory, 'spec.offline.html');
+    expect(await exportHtml(file, outFile)).toBe(outFile);
+    const output = readFileSync(outFile, 'utf8');
+    expect(output).toContain('<main class="kaya-md">');
+    expect(output).toContain('<h1>Spec</h1>');
+    expect(output).toContain('<li>Ship the thing</li>');
+    expect(output).not.toContain('## Must do');
+    expect(output).not.toContain('```mermaid');
+    expect(output).toContain('<svg');                  // diagram pre-rendered
+    expect(output).toMatch(/\.node rect[^{]*\{fill:#1f2020/i);   // dark Markdown page theme
+    expect(output).not.toMatch(/\b(?:src|href)=["']https?:/i);
+  }, 30000);
 });
 
 describe('staged annotations survive reload', () => {
