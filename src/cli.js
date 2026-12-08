@@ -641,8 +641,8 @@ diagrams (flows, architecture, state, concepts):
   the user asks for it, or in a Markdown file; a .mermaid or fenced block renders
   automatically, read-only. In the review it follows the light or dark background
   behind it. An exported HTML artifact embeds it in Mermaid's default light theme;
-  a Markdown file exported with the review page's Export standalone HTML embeds it
-  in Mermaid's dark theme.
+  a Markdown file exported with \`kaya export\` or the review page's
+  Export standalone HTML embeds it in Mermaid's dark theme.
   Lead with the question the figure answers and assume the reader knows nothing about
   the system. One concept per figure: several simple figures beat one dense one. For a
   large system, draw a small overview and put the detail in cards below it.

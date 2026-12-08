@@ -65,9 +65,10 @@ rewritten, so tooling that parses your raw Markdown keeps working.
   inline SVG, with an id and a `<title>` on each node, so a click on a node attaches
   the note to it by name. Mermaid in a `.mermaid` or fenced block still renders,
   read-only: in the review it follows the light or dark background behind it. An
-  exported HTML artifact embeds it in Mermaid's default light theme; a Markdown file
-  exported with the review page's **Export standalone HTML** embeds it in Mermaid's
-  dark theme, to match Kaya's dark Markdown page. `kaya --help` has the full guidance.
+  exported HTML artifact embeds it in Mermaid's default light theme; a Markdown file,
+  exported with `kaya export` or the review page's **Export standalone HTML**, is
+  rendered to a page and embeds it in Mermaid's dark theme, to match Kaya's dark
+  Markdown page. `kaya --help` has the full guidance.
 - **Zoom**: hover a diagram, image or SVG for a zoom control. Wheel to zoom, drag to
   pan. With Annotate on, click a node inside the zoom to comment on it.
 - **Conversation**: the agent's replies and your notes, in order. Each note shows its

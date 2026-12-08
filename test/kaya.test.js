@@ -529,6 +529,44 @@ describe('Kaya offline export', () => {
     const exported = await (await fetch(`${server.address()}__kaya/export`)).text();
     expect(exported).toMatch(/\.node rect[^{]*\{fill:#1f2020/i);   // Mermaid's dark theme node fill
   }, 30000);
+
+  it('exports a Markdown file as rendered HTML with diagrams, not raw Markdown', async () => {
+    // Regression: `kaya export spec.md` wrote the raw Markdown source. It must now
+    // convert through the same path as the review page's Export button.
+    const { directory } = fixture();
+    const file = join(directory, 'spec.md');
+    writeFileSync(file, '# Spec\n\n## Must do\n\n- Ship the thing\n\n```mermaid\nflowchart TD\nA[Start] --> B[Finish]\n```\n');
+    const outFile = join(directory, 'spec.offline.html');
+    expect(await exportHtml(file, outFile)).toBe(outFile);
+    const output = readFileSync(outFile, 'utf8');
+    expect(output).toContain('<main class="kaya-md">');
+    expect(output).toContain('<h1>Spec</h1>');
+    expect(output).toContain('<li>Ship the thing</li>');
+    expect(output).not.toContain('## Must do');
+    expect(output).not.toContain('```mermaid');
+    expect(output).toContain('<svg');                  // diagram pre-rendered
+    expect(output).toMatch(/\.node rect[^{]*\{fill:#1f2020/i);   // dark Markdown page theme
+    expect(output).not.toMatch(/\b(?:src|href)=["']https?:/i);
+  }, 30000);
+
+  it('names a Markdown export like the review page Export button when no output path is given', async () => {
+    const { directory } = fixture();
+    const md = join(directory, 'spec.md');
+    const markdown = join(directory, 'notes.markdown');
+    writeFileSync(md, '# Spec\n\n- Ship the thing\n');
+    writeFileSync(markdown, '# Notes\n\n- Ship the thing\n');
+
+    expect(await exportHtml(md)).toBe(join(directory, 'spec.offline.html'));
+    expect(readFileSync(join(directory, 'spec.offline.html'), 'utf8')).toContain('<h1>Spec</h1>');
+    expect(await exportHtml(markdown)).toBe(join(directory, 'notes.offline.html'));
+    expect(readFileSync(join(directory, 'notes.offline.html'), 'utf8')).toContain('<h1>Notes</h1>');
+
+    const server = new KayaReviewServer(md);
+    activeServers.push(server);
+    await server.start();
+    const response = await fetch(`${server.address()}__kaya/export`);
+    expect(response.headers.get('content-disposition')).toBe('attachment; filename="spec.offline.html"');
+  }, 30000);
 });
 
 describe('staged annotations survive reload', () => {
@@ -1377,7 +1415,7 @@ describe('flow diagrams follow lavish-axi 0.1.98', () => {
       'diagrams (flows, architecture, state, concepts):', 'hand-authored inline <svg>, not Mermaid',
       'Use Mermaid only when', 'follows the light or dark background',
       "An exported HTML artifact embeds it in Mermaid's default light theme",
-      "a Markdown file exported with the review page's Export standalone HTML embeds it", "in Mermaid's dark theme.",
+      "a Markdown file exported with `kaya export` or the review page's", "Export standalone HTML embeds it in Mermaid's dark theme.",
       'viewBox and width:100%',
       'currentColor', 'stable id and a <title>', 'Do not build boxes and arrows from divs',
       'light, dark and at phone width',
