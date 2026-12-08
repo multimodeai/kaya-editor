@@ -106,7 +106,7 @@ export async function inlineAssets(inputHtml, sourceFile) {
   return removeRemoteResourceAttributes(html);
 }
 
-export async function exportHtml(sourceFile, outputFile = `${sourceFile.replace(/\.html?$/i, '')}.offline.html`) {
+export async function exportHtml(sourceFile, outputFile = `${sourceFile.replace(/\.(md|markdown|html?)$/i, '')}.offline.html`) {
   const raw = readFileSync(resolve(sourceFile), 'utf8');
   // Markdown goes through the same conversion as the review page's Export button,
   // so the file comes out rendered (with diagrams), not as raw Markdown source.

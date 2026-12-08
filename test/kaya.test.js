@@ -548,6 +548,25 @@ describe('Kaya offline export', () => {
     expect(output).toMatch(/\.node rect[^{]*\{fill:#1f2020/i);   // dark Markdown page theme
     expect(output).not.toMatch(/\b(?:src|href)=["']https?:/i);
   }, 30000);
+
+  it('names a Markdown export like the review page Export button when no output path is given', async () => {
+    const { directory } = fixture();
+    const md = join(directory, 'spec.md');
+    const markdown = join(directory, 'notes.markdown');
+    writeFileSync(md, '# Spec\n\n- Ship the thing\n');
+    writeFileSync(markdown, '# Notes\n\n- Ship the thing\n');
+
+    expect(await exportHtml(md)).toBe(join(directory, 'spec.offline.html'));
+    expect(readFileSync(join(directory, 'spec.offline.html'), 'utf8')).toContain('<h1>Spec</h1>');
+    expect(await exportHtml(markdown)).toBe(join(directory, 'notes.offline.html'));
+    expect(readFileSync(join(directory, 'notes.offline.html'), 'utf8')).toContain('<h1>Notes</h1>');
+
+    const server = new KayaReviewServer(md);
+    activeServers.push(server);
+    await server.start();
+    const response = await fetch(`${server.address()}__kaya/export`);
+    expect(response.headers.get('content-disposition')).toBe('attachment; filename="spec.offline.html"');
+  }, 30000);
 });
 
 describe('staged annotations survive reload', () => {
