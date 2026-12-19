@@ -678,7 +678,10 @@ export const OVERLAY_SCRIPT = `
   // typed - the agent never hand-writes the widget, so it cannot drift.
   //   <div data-kaya-ask="segment"
   //        data-kaya-label="Which segment first?"
-  //        data-kaya-options="clinics|csu-labs|legal"></div>
+  //        data-kaya-options="clinics|csu-labs|legal"
+  //        data-kaya-recommended="csu-labs"></div>
+  // data-kaya-recommended is optional: it must equal one option exactly. That option
+  // is drawn as the main button with a "Recommended" tag; nothing is pre-picked.
   // Inert by construction: a document with no [data-kaya-ask] behaves exactly as
   // it did before this existed.
   function askText(id, value){ return '[ask] ' + id + ' = ' + value; }
@@ -702,6 +705,14 @@ export const OVERLAY_SCRIPT = `
       const opts=raw.split('|').map(function(o){return o.trim();}).filter(Boolean);
       if(!id || !opts.length) continue;
       const label=el.getAttribute('data-kaya-label')||'';
+      let rec=el.getAttribute('data-kaya-recommended');
+      if(rec!==null){
+        rec=rec.trim();
+        if(opts.indexOf(rec)<0){
+          console.warn('[kaya] data-kaya-recommended="'+rec+'" matches no option of ask "'+id+'"; ignored');
+          rec=null;
+        }
+      }
       el.setAttribute('data-kaya-hydrated','1');
       const wrap=document.createElement('div'); wrap.className='kaya-ask';
       if(label){ const l=document.createElement('div'); l.className='kaya-ask-label'; l.textContent=label; wrap.appendChild(l); }
@@ -709,6 +720,11 @@ export const OVERLAY_SCRIPT = `
       opts.forEach(function(opt){
         const b=document.createElement('button');
         b.type='button'; b.className='kaya-ask-opt'; b.textContent=opt;
+        if(rec!==null && opt===rec){
+          b.classList.add('kaya-rec');
+          const tag=document.createElement('span'); tag.className='kaya-ask-tag'; tag.textContent='Recommended';
+          b.appendChild(document.createTextNode(' ')); b.appendChild(tag);
+        }
         b.setAttribute('data-kaya-action','ask');
         b.addEventListener('click', function(){
           row.querySelectorAll('.kaya-ask-opt').forEach(function(x){ x.classList.remove('kaya-on'); });

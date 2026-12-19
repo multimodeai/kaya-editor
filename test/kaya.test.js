@@ -628,6 +628,38 @@ describe('held sessions + declarative asks', () => {
     expect(new Function(OVERLAY_SCRIPT)).toBeTruthy();
   });
 
+  it('recommended ask: the marked option is the main button with a tag, nothing pre-picked', async () => {
+    const { OVERLAY_SCRIPT } = await import('../src/overlay.js');
+    const { OVERLAY_CSS } = await import('../src/constants.js').then((m) => ({ OVERLAY_CSS: Object.values(m).filter((v) => typeof v === 'string').join('\n') }));
+    expect(OVERLAY_SCRIPT).toContain("getAttribute('data-kaya-recommended')");
+    expect(OVERLAY_SCRIPT).toContain('opt===rec');
+    expect(OVERLAY_SCRIPT).toContain("classList.add('kaya-rec')");
+    expect(OVERLAY_SCRIPT).toContain("tag.textContent='Recommended'");
+    // the answer still carries the option's own text, and the mark never pre-selects
+    expect(OVERLAY_SCRIPT).toContain('answerAsk(id, opt, label)');
+    expect(OVERLAY_SCRIPT).not.toMatch(/kaya-rec[^\n]*kaya-on/);
+    expect(OVERLAY_CSS).toContain('.kaya-ask-opt.kaya-rec');
+    expect(OVERLAY_CSS).toContain('.kaya-ask-tag');
+    expect(new Function(OVERLAY_SCRIPT)).toBeTruthy();
+  });
+
+  it('recommended ask: no attribute renders as before; a value matching no option warns and is ignored', async () => {
+    const { OVERLAY_SCRIPT } = await import('../src/overlay.js');
+    // rec stays null unless the attribute is present AND equals an option
+    expect(OVERLAY_SCRIPT).toContain("if(rec!==null && opt===rec)");
+    expect(OVERLAY_SCRIPT).toContain('if(opts.indexOf(rec)<0){');
+    expect(OVERLAY_SCRIPT).toMatch(/console\.warn\('\[kaya\] data-kaya-recommended=[\s\S]*?rec=null;/);
+    // the tag is only ever created inside the matched-option branch
+    expect(OVERLAY_SCRIPT.match(/kaya-ask-tag/g)).toHaveLength(1);
+  });
+
+  it('recommended ask: documented in kaya --help and the README', () => {
+    const cli = readFileSync(new URL('../src/cli.js', import.meta.url), 'utf8');
+    const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
+    expect(cli).toContain('data-kaya-recommended="b"');
+    expect(readme).toContain('data-kaya-recommended="patch"');
+  });
+
   it('AC1: state payload keeps every prior field and adds staged/endedBy', async () => {
     const src = readFileSync(new URL('../src/server.js', import.meta.url), 'utf8');
     const line = src.split('\n').find((l) => l.includes('agentReply: this.agentReply'));
