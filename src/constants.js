@@ -140,11 +140,11 @@ html.kaya-annotate { cursor:crosshair; }
   border:1px solid rgba(127,127,127,.4);background:transparent;color:inherit;transition:background .12s,border-color .12s}
 .kaya-ask-opt:hover{border-color:#c75b3f}
 .kaya-ask-opt.kaya-on{background:#c75b3f;border-color:#c75b3f;color:#fff}
-.kaya-ask-opt.kaya-rec{background:#c75b3f;border-color:#c75b3f;color:#fff;font-weight:600}
-.kaya-ask-opt.kaya-rec:hover{filter:brightness(1.08)}
-.kaya-ask-opt.kaya-rec.kaya-on{box-shadow:0 0 0 2px rgba(199,91,63,.35)}
+.kaya-ask-opt.kaya-on::before{content:"\\2713";margin-right:6px;font-weight:700;line-height:1}
+.kaya-ask-opt.kaya-rec:not(.kaya-on){border-color:#c75b3f;box-shadow:inset 0 0 0 1px #c75b3f;font-weight:600}
 .kaya-ask-tag{margin-left:4px;font-size:10px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;
-  padding:1px 6px;border-radius:99px;background:rgba(255,255,255,.22)}
+  padding:1px 6px;border-radius:99px;background:rgba(199,91,63,.18)}
+.kaya-ask-opt.kaya-on .kaya-ask-tag{background:rgba(255,255,255,.22)}
 
 .kaya-pi-badge{display:inline-block;margin-left:8px;font-size:10px;font-weight:700;letter-spacing:.04em;
   text-transform:uppercase;padding:2px 7px;border-radius:99px;vertical-align:middle}

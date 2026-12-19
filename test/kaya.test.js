@@ -628,38 +628,6 @@ describe('held sessions + declarative asks', () => {
     expect(new Function(OVERLAY_SCRIPT)).toBeTruthy();
   });
 
-  it('recommended ask: the marked option is the main button with a tag, nothing pre-picked', async () => {
-    const { OVERLAY_SCRIPT } = await import('../src/overlay.js');
-    const { OVERLAY_CSS } = await import('../src/constants.js').then((m) => ({ OVERLAY_CSS: Object.values(m).filter((v) => typeof v === 'string').join('\n') }));
-    expect(OVERLAY_SCRIPT).toContain("getAttribute('data-kaya-recommended')");
-    expect(OVERLAY_SCRIPT).toContain('opt===rec');
-    expect(OVERLAY_SCRIPT).toContain("classList.add('kaya-rec')");
-    expect(OVERLAY_SCRIPT).toContain("tag.textContent='Recommended'");
-    // the answer still carries the option's own text, and the mark never pre-selects
-    expect(OVERLAY_SCRIPT).toContain('answerAsk(id, opt, label)');
-    expect(OVERLAY_SCRIPT).not.toMatch(/kaya-rec[^\n]*kaya-on/);
-    expect(OVERLAY_CSS).toContain('.kaya-ask-opt.kaya-rec');
-    expect(OVERLAY_CSS).toContain('.kaya-ask-tag');
-    expect(new Function(OVERLAY_SCRIPT)).toBeTruthy();
-  });
-
-  it('recommended ask: no attribute renders as before; a value matching no option warns and is ignored', async () => {
-    const { OVERLAY_SCRIPT } = await import('../src/overlay.js');
-    // rec stays null unless the attribute is present AND equals an option
-    expect(OVERLAY_SCRIPT).toContain("if(rec!==null && opt===rec)");
-    expect(OVERLAY_SCRIPT).toContain('if(opts.indexOf(rec)<0){');
-    expect(OVERLAY_SCRIPT).toMatch(/console\.warn\('\[kaya\] data-kaya-recommended=[\s\S]*?rec=null;/);
-    // the tag is only ever created inside the matched-option branch
-    expect(OVERLAY_SCRIPT.match(/kaya-ask-tag/g)).toHaveLength(1);
-  });
-
-  it('recommended ask: documented in kaya --help and the README', () => {
-    const cli = readFileSync(new URL('../src/cli.js', import.meta.url), 'utf8');
-    const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
-    expect(cli).toContain('data-kaya-recommended="b"');
-    expect(readme).toContain('data-kaya-recommended="patch"');
-  });
-
   it('AC1: state payload keeps every prior field and adds staged/endedBy', async () => {
     const src = readFileSync(new URL('../src/server.js', import.meta.url), 'utf8');
     const line = src.split('\n').find((l) => l.includes('agentReply: this.agentReply'));
@@ -1518,6 +1486,96 @@ window.addEventListener('load', () => setTimeout(() => {
 </script></body></html>`);
     expect((dom.match(/<div id="kaya-pop"[^>]*><div[^>]*data-pop-head[^>]*>([\s\S]*?)<\/div>/) || [])[1]).toBe('Annotate <b>API gateway</b>');
   }, 30000);
+});
+
+describe('the author marks a recommended answer', () => {
+  // The README's worked example: options rewrite|patch|leave it, recommended "patch",
+  // answered as [ask] approach = patch. The page records what it sees as JSON in a
+  // <script> element, which a DOM dump writes out verbatim.
+  const APPROACH = '<div data-kaya-ask="approach" data-kaya-label="Which approach?" data-kaya-options="rewrite|patch|leave it" data-kaya-recommended="patch"></div>';
+  const pageReport = (dom) => JSON.parse((dom.match(/<script type="application\/json" id="report">([\s\S]*?)<\/script>/) || [])[1]);
+  // The staged queue is the persisted drawer (sessionStorage kaya:staged:*) whose
+  // agentText Send posts unchanged. Colour transitions are finished before reading,
+  // since headless virtual time does not run them.
+  const HELPERS = `function look(){ document.getAnimations().forEach((a) => a.finish());
+  return [...document.querySelectorAll('[data-kaya-ask="approach"] button')].map((b) => ({
+  text: b.textContent.trim(), fill: getComputedStyle(b).backgroundColor, mark: getComputedStyle(b, '::before').content })); }
+function staged(){ return Object.keys(sessionStorage).filter((k) => k.startsWith('kaya:staged:'))
+  .flatMap((k) => JSON.parse(sessionStorage.getItem(k)).queued.map((q) => q.agentText)); }
+const wait = (ms) => new Promise((done) => setTimeout(done, ms));
+async function pick(opt){
+  [...document.querySelectorAll('[data-kaya-ask="approach"] button')].find((b) => b.textContent.trim().startsWith(opt)).click();
+  await wait(400);
+  return { look: look(), staged: staged() };
+}`;
+
+  it.skipIf(!chrome)('only the marked option carries the tag; a value matching no option warns and is ignored; nothing is picked', async () => {
+    const dom = await servedDom(`<!doctype html><html><body><main>
+<script>window.kayaWarnings = []; (() => { const warn = console.warn; console.warn = (...a) => { kayaWarnings.push(a.join(' ')); warn.apply(console, a); }; })();</script>
+${APPROACH}
+<div data-kaya-ask="owner" data-kaya-label="Who owns it?" data-kaya-options="me|you" data-kaya-recommended="nobody"></div>
+<div data-kaya-ask="when" data-kaya-label="When?" data-kaya-options="now|later"></div>
+<script type="application/json" id="report"></script>
+</main><script>
+window.addEventListener('load', () => setTimeout(() => {
+  const asks = {};
+  for (const ask of document.querySelectorAll('[data-kaya-ask]')) asks[ask.getAttribute('data-kaya-ask')] = [...ask.querySelectorAll('button')]
+    .map((b) => ({ text: b.textContent.trim(), html: b.innerHTML, classes: [...b.classList] }));
+  document.getElementById('report').textContent = JSON.stringify({ asks, warnings: kayaWarnings.filter((w) => w.includes('data-kaya-recommended')) });
+}, 500));
+</script></body></html>`);
+    const { asks, warnings } = pageReport(dom);
+    expect(asks.approach.map((b) => b.text)).toEqual(['rewrite', 'patch Recommended', 'leave it']);
+    expect(asks.approach[1].html).toContain('<span class="kaya-ask-tag">Recommended</span>');
+    const all = Object.values(asks).flat();
+    expect(all.filter((b) => b.classes.includes('kaya-rec')).map((b) => b.text)).toEqual(['patch Recommended']);
+    expect(all.filter((b) => b.html.includes('Recommended'))).toHaveLength(1);
+    expect(all.filter((b) => b.classes.includes('kaya-on'))).toEqual([]);
+    expect(asks.owner.map((b) => b.text)).toEqual(['me', 'you']);
+    expect(asks.when.map((b) => b.text)).toEqual(['now', 'later']);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('nobody');
+  }, 30000);
+
+  it.skipIf(!chrome)('regression: the recommended option does not look picked, and a picked option always looks the same', async () => {
+    // Reproduced on the first build: the recommended button was filled exactly like a
+    // picked one, so an unanswered question looked answered.
+    const dom = await servedDom(`<!doctype html><html><body><main>${APPROACH}
+<script type="application/json" id="report"></script></main><script>
+${HELPERS}
+window.addEventListener('load', async () => {
+  await wait(500);
+  const before = look();
+  const other = await pick('rewrite');
+  const rec = await pick('patch');
+  document.getElementById('report').textContent = JSON.stringify({ before, other, rec });
+});
+</script></body></html>`);
+    const { before, other, rec } = pageReport(dom);
+    const [plain, recommended] = before;
+    const picked = other.look[0];
+    // before any click the recommended option is unfilled and unmarked, like every other option
+    expect(recommended.fill).toBe(plain.fill);
+    expect(recommended.mark).toBe(plain.mark);
+    expect(picked.fill).not.toBe(plain.fill);
+    expect(picked.mark).not.toBe(plain.mark);
+    // picking another option: it is the only one that looks picked
+    expect(other.look[1].fill).toBe(plain.fill);
+    expect(other.look[1].mark).toBe(plain.mark);
+    expect(other.staged).toEqual(['[ask] approach = rewrite']);
+    // picking the recommended option: it looks like any picked option, keeps its tag,
+    // and the answer is the option's own text
+    expect(rec.look[1]).toEqual({ text: 'patch Recommended', fill: picked.fill, mark: picked.mark });
+    expect(rec.look[0]).toEqual({ text: 'rewrite', fill: plain.fill, mark: plain.mark });
+    expect(rec.staged).toEqual(['[ask] approach = patch']);
+  }, 30000);
+
+  it('kaya --help tells agents to mark the recommended option instead of writing it into the text', async () => {
+    const { code, stdout } = await kaya(['--help']);
+    expect(code).toBe(0);
+    expect(stdout).toContain('data-kaya-recommended="b"');
+    expect(stdout).toContain('Do not write "(recommended)" into the option text.');
+  });
 });
 
 describe('the tab is named after the file unless the page names itself', () => {
