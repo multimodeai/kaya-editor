@@ -144,6 +144,13 @@ An artifact can declare a question and KAYA renders the control:
 Clicking an option queues `[ask] approach = patch`. Because KAYA owns the widget,
 the answer comes back typed instead of as prose the agent has to interpret.
 
+To mark the option the author recommends, add `data-kaya-recommended` with the
+option's exact text, e.g. `data-kaya-recommended="patch"`. That option becomes the
+main button: bold outline and a small "Recommended" tag. Nothing is pre-picked: only
+the option you click is filled, with a check mark, and the answer is still
+`[ask] approach = patch`. A value that matches no option is ignored (with a
+console warning) and a question without the attribute renders as before.
+
 ## Using it from an agent
 
 Two ways to give an agent KAYA; you only need one.

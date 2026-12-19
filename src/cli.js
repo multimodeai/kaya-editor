@@ -633,6 +633,9 @@ writing the artifact:
   annotates it (Cmd/Ctrl-click follows it); form controls and ARIA widgets still work.
   <div data-kaya-ask="id" data-kaya-label="Question?" data-kaya-options="a|b|c">
   renders one-click choices whose answers come back typed, as [ask] id = value.
+  Add data-kaya-recommended="b" (exactly one of the options) to draw that option as the
+  main button with a "Recommended" tag; nothing is pre-picked, and the answer is
+  unchanged. Do not write "(recommended)" into the option text.
   Assets sit beside the artifact and are referenced relatively, never with a leading /.
 
 diagrams (flows, architecture, state, concepts):
