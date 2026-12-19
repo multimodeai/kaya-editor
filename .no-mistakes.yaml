@@ -1,0 +1,2 @@
+# kaya-editor has no CI workflow; tell no-mistakes not to wait for checks.
+no_ci: true
