@@ -55,6 +55,11 @@ function body(request) {
   });
 }
 
+// Half an emoji (a lone surrogate) is legal in a JavaScript string but not in
+// UTF-8. Saved into a review's history it made the file unreadable to strict
+// tools, so text a reviewer or agent sends is made whole on the way in.
+function whole(value) { return typeof value === 'string' ? value.toWellFormed() : value; }
+
 function inside(root, candidate) {
   return candidate === root || candidate.startsWith(`${root}${sep}`);
 }
@@ -513,8 +518,8 @@ export class ReviewSession {
     if (url.pathname === '/__kaya/reply' && request.method === 'POST') {
       try {
         const data = JSON.parse(await body(request));
-        const text = typeof data?.text === 'string' ? data.text.trim() : '';
-        const receipt = Array.isArray(data?.receipt) ? data.receipt : [];
+        const text = typeof data?.text === 'string' ? whole(data.text).trim() : '';
+        const receipt = Array.isArray(data?.receipt) ? data.receipt.map((e) => (e && typeof e.note === 'string' ? { ...e, note: whole(e.note) } : e)) : [];
         if (!text && !receipt.length) return json(response, 400, { error: 'text or receipt is required' });
         const outcome = this.recordReply(text, receipt);
         this.lastReplyAt = Date.now();
@@ -552,12 +557,12 @@ export class ReviewSession {
         for (const raw of rawItems) {
           if (!raw || typeof raw.text !== 'string' || !raw.text.trim()) return json(response, 400, { error: 'text is required' });
           const attached = Array.isArray(raw.attachments)
-            ? raw.attachments.filter((a) => a && typeof a.path === 'string').map((a) => a.path).slice(0, 10)
+            ? raw.attachments.filter((a) => a && typeof a.path === 'string').map((a) => whole(a.path)).slice(0, 10)
             : [];
-          const item = { id: null, text: raw.text.trim(), tag: raw.tag || 'comment', selector: raw.selector || undefined, selectedText: raw.selectedText || undefined, attachments: attached, createdAt: new Date().toISOString() };
+          const item = { id: null, text: whole(raw.text).trim(), tag: whole(raw.tag) || 'comment', selector: whole(raw.selector) || undefined, selectedText: whole(raw.selectedText) || undefined, attachments: attached, createdAt: new Date().toISOString() };
           item.rawText = `[${item.tag}]${item.selector ? ` ${item.selector}` : ''}${item.selectedText ? `\nSelected: ${item.selectedText}` : ''}\n${item.text}`
             + (attached.length ? `\nattached (open these): ${attached.join(' ')}` : '');
-          prepared.push({ item, ref: raw.ref ?? item.selectedText ?? null });
+          prepared.push({ item, ref: whole(raw.ref) ?? item.selectedText ?? null });
         }
         for (const { item, ref } of prepared) {
           item.id = `n${++this.seq}`;

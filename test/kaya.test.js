@@ -1869,3 +1869,76 @@ describe('kaya end never silently drops notes', () => {
     } finally { await daemon.shutdown(); }
   });
 });
+
+describe('half an emoji never reaches a saved review', () => {
+  it('regression: a note label clipped through an emoji keeps the emoji whole or drops it', async () => {
+    // Reproduced on Kaya 0.4.8: clicking an element whose text had an emoji at the
+    // 70th character saved the label as "AAA...\ud83d" in the review history,
+    // which strict JSON readers (Python's, for one) then refused to print.
+    const { OVERLAY_SCRIPT } = await import('../src/overlay.js');
+    const source = OVERLAY_SCRIPT.match(/function clip\(s,n\)\{[^\n]*\}/)[0];
+    const clip = new Function(`${source}; return clip;`)();
+    const cut = clip(`${'A'.repeat(69)}\u{1F600} tail`, 70);
+    expect(cut).toBe(`${'A'.repeat(69)}\u2026`);
+    expect(cut.isWellFormed()).toBe(true);
+    expect(clip(`${'A'.repeat(68)}\u{1F600} tail`, 70)).toBe(`${'A'.repeat(68)}\u{1F600}\u2026`);
+    expect(clip(`  short\n\ttext  `, 70)).toBe('short text');
+  });
+
+  it('regression: text sent to the server is made whole before it is kept or delivered', async () => {
+    // A tab still running an older overlay, or an artifact whose own text holds
+    // half an emoji, must not put one in the saved history or the poll.
+    const stateDir = mkdtempSync(join(tmpdir(), 'kaya-state-'));
+    tempDirs.push(stateDir);
+    process.env.KAYA_STATE_DIR = stateDir;
+    try {
+      const { file } = fixture();
+      const server = new KayaReviewServer(file);
+      activeServers.push(server);
+      await server.start();
+      const half = 'AAA\ud83d';
+      await fetch(`${server.address()}__kaya/feedback`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ items: [{ text: `note ${half}`, ref: `${half}\u2026`, selector: '#a', selectedText: `picked ${half}` }] }),
+      });
+      const delivered = await (await fetch(`${server.address()}__kaya/poll?format=json`)).json();
+      expect(delivered.feedback[0].note).toBe('note AAA\ufffd');
+      expect(delivered.feedback[0].selected).toBe('picked AAA\ufffd');
+      await fetch(`${server.address()}__kaya/reply`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ text: `done ${half}`, receipt: [{ id: 'n1', outcome: 'addressed', note: `fixed ${half}` }] }),
+      });
+      const { keyFor } = await import('../src/registry.js');
+      const saved = readFileSync(join(stateDir, `${keyFor(server.file)}.history.json`), 'utf8');
+      expect(saved).not.toMatch(/\\ud[89ab][0-9a-f]{2}/i);
+      const history = JSON.parse(saved);
+      expect(history[0].ref).toBe('AAA\ufffd\u2026');
+      expect(history[0].statusNote).toBe('fixed AAA\ufffd');
+      expect(history[1].text).toContain('done AAA\ufffd');
+      for (const entry of history) for (const value of Object.values(entry)) if (typeof value === 'string') expect(value.isWellFormed()).toBe(true);
+    } finally { delete process.env.KAYA_STATE_DIR; }
+  });
+
+  it('a history saved with half an emoji by an older Kaya is read back whole and saved clean', async () => {
+    const stateDir = mkdtempSync(join(tmpdir(), 'kaya-state-'));
+    tempDirs.push(stateDir);
+    process.env.KAYA_STATE_DIR = stateDir;
+    try {
+      const { file } = fixture();
+      const { keyFor } = await import('../src/registry.js');
+      const path = join(stateDir, `${keyFor(file)}.history.json`);
+      writeFileSync(path, JSON.stringify([{ role: 'you', id: 'n1', text: 'old note', ref: 'AAA\ud83d\u2026', status: 'sent' }]));
+      expect(readFileSync(path, 'utf8')).toContain('\\ud83d');
+      const server = new KayaReviewServer(file);
+      activeServers.push(server);
+      await server.start();
+      const { history } = await (await fetch(`${server.address()}__kaya/state`)).json();
+      expect(history[0].ref).toBe('AAA\ufffd\u2026');
+      await fetch(`${server.address()}__kaya/feedback`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ items: [{ text: 'new note' }] }),
+      });
+      expect(readFileSync(path, 'utf8')).not.toMatch(/\\ud[89ab][0-9a-f]{2}/i);
+    } finally { delete process.env.KAYA_STATE_DIR; }
+  });
+});

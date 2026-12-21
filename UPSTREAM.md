@@ -17,10 +17,10 @@ Items marked `open` below are the ones the agent left for a human decision.
 The check script reads and rewrites this block. Keep the format.
 
 ```upstream
-lavish-axi: 0.1.100
+lavish-axi: 0.1.102
 axi-sdk-js: 0.1.14
-axi-spec: a553ff177210
-reviewed: 2026-11-30
+axi-spec: 88d998280b0f
+reviewed: 2026-12-21
 ```
 
 | Source | What it is | Where the check reads it |
@@ -79,6 +79,9 @@ Declined items stay declined. They are recorded so the same question is not re-a
 | Stop discovery from retiring the kept server through a proxy alias | lavish-axi 0.1.98 | adapted | Kaya has no proxy aliases, but it trusted whatever answered at a recorded address. Reproduced: a leftover per-file record handed out another review's URL and `kaya stop` took that review down; a leftover shared-server record in another state folder made `kaya stop --all` shut that folder's server. Discovery now checks the answering server's file or process id |
 | Ignore HTML comments when reading the artifact title | lavish-axi 0.1.98 | adapted | Kaya reads the title only to decide whether to name the tab after the file. Reproduced: a `<title>` in a comment, or inside an inline SVG diagram, left the tab showing the bare address. The same scan puts Kaya's title and dark default in the real `<head>`, never inside a comment that mentions one |
 | Discover the server on loopback only unless the interface sweep is enabled | lavish-axi 0.1.99 | already had | Kaya never sweeps network interfaces: it probes only the address its own record names, and it only ever records and listens on 127.0.0.1. Observed with every outbound connection logged: open from cold, list and stop all connected to 127.0.0.1 and nothing else |
+| Keep lone surrogates out of persisted snapshot text | lavish-axi 0.1.101 | adapted | Kaya keeps no snapshot text, but it clips element text into the label saved with each note. Reproduced: an emoji at the 70th character was cut in half, the history file kept a lone `\ud83d`, and Python's JSON reader then failed to print it. Clipping now cuts between characters, the server makes all sent text whole on the way in, and histories saved by older Kaya are healed on load |
+| Keep stale layout selections from blocking feedback | lavish-axi 0.1.102 | declined | Not applicable: Kaya's layout check only jumps to each issue; the reviewer never picks issues into a send, so there is no selection to go stale. Stale notes already send, marked `[stale]` |
+| Keep reviews open when Tailscale times out | lavish-axi 0.1.102 | declined | Not applicable: Kaya is loopback-only and never probes Tailscale, like the declined Tailscale binary skip |
 | Navigate the artifact frame from one place | lavish-axi 0.1.93 | declined | Not applicable: Kaya serves the artifact as the page, there is no frame |
 | Skip unresolved Tailscale binaries | lavish-axi 0.1.96 | declined | Kaya is local-only and never probes Tailscale |
 | Public session URL origin for links through a reverse proxy (`LAVISH_AXI_PUBLIC_URL`) | lavish-axi 0.1.100 | declined | Kaya is loopback-only by design, like the declined Tailscale binding and allowed-hosts setting: a proxied link needs a non-loopback host let past the DNS-rebinding check, and that server can read local files |

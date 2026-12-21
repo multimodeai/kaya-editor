@@ -43,8 +43,12 @@ export function removeDaemon(pid) {
 
 export function sessionStatePath(file) { return join(registryDirectory(), `${keyFor(file)}.session.json`); }
 
+// Kaya before 0.4.9 could save half an emoji (a lone surrogate) in a note's label.
+// Reading it back whole means the next save writes the file clean.
+function wholeText(_key, value) { return typeof value === 'string' ? value.toWellFormed() : value; }
+
 export function readSessionState(file) {
-  try { return JSON.parse(readFileSync(sessionStatePath(file), 'utf8')); }
+  try { return JSON.parse(readFileSync(sessionStatePath(file), 'utf8'), wholeText); }
   catch (_error) { return undefined; }
 }
 
@@ -104,7 +108,7 @@ export function pruneScratch(file, maxAgeMs = 7 * 24 * 60 * 60 * 1000) {
 export function readHistory(file) {
   const path = historyPath(file);
   if (!existsSync(path)) return [];
-  try { const value = JSON.parse(readFileSync(path, 'utf8')); return Array.isArray(value) ? value : []; }
+  try { const value = JSON.parse(readFileSync(path, 'utf8'), wholeText); return Array.isArray(value) ? value : []; }
   catch (_error) { return []; }
 }
 

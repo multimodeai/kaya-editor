@@ -28,7 +28,9 @@ export const OVERLAY_SCRIPT = `
   }
   function clearStage(){ try{ sessionStorage.removeItem(STAGE_KEY); }catch(_e){} }
   function esc(s){ return String(s==null?'':s).replace(/[&<>"]/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]; }); }
-  function clip(s,n){ s=String(s==null?'':s).replace(/\\s+/g,' ').trim(); return s.length>n ? s.slice(0,n)+'\\u2026' : s; }
+  // Cut between characters, never inside one: an emoji is two UTF-16 units, and a
+  // cut between them saved half an emoji in the label kept with each sent note.
+  function clip(s,n){ s=String(s==null?'':s).replace(/\\s+/g,' ').trim(); if(s.length<=n) return s; const c=s.charCodeAt(n-1); return s.slice(0, c>=0xd800&&c<=0xdbff ? n-1 : n)+'\\u2026'; }
 
   const root = document.createElement('div'); root.id='kaya-overlay';
 
