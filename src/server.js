@@ -193,6 +193,9 @@ export class ReviewSession {
         this.outstanding = new Set(Array.isArray(saved.outstanding) ? saved.outstanding : []);
       }
     }
+    // Stopping a review deletes its saved state, counter included, and keeps the
+    // history: numbering carries on from the highest id already used there.
+    for (const entry of this.history) this.seq = Math.max(this.seq, Number(/^n(\d+)$/.exec(entry?.id)?.[1] || 0));
   }
 
   persistHistory() { writeHistory(this.file, this.history); }
@@ -248,9 +251,13 @@ export class ReviewSession {
   // Each note's place in the loop, shown on the reviewer's own message: sent,
   // seen by the agent, then the outcome its receipt gave it.
   setNoteStatus(ids, status, notes = {}) {
+    // Newest first, one entry per id: an older history can repeat an id, and only
+    // its newest holder is the note this session delivered.
+    const pending = new Set(ids);
     let changed = false;
-    for (const entry of this.history) {
-      if (entry.role !== 'you' || !entry.id || !ids.includes(entry.id)) continue;
+    for (let i = this.history.length - 1; i >= 0; i--) {
+      const entry = this.history[i];
+      if (entry.role !== 'you' || !pending.delete(entry.id)) continue;
       if (entry.status === status && !notes[entry.id]) continue;
       entry.status = status;
       if (notes[entry.id]) entry.statusNote = notes[entry.id];
