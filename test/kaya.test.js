@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { exportHtml, inlineAssets } from '../src/export.js';
+import { historyPath, urlKeyFor } from '../src/registry.js';
 import { KayaReviewServer } from '../src/server.js';
 import { browserCommand } from '../src/mermaid.js';
 
@@ -1089,6 +1090,48 @@ describe('one shared server on a fixed port', () => {
       daemon.open(file);
       const st = await (await fetch(`${url}__kaya/state`)).json();
       expect(st.history.map((h) => h.text)).toContain('remember me');
+    } finally { await daemon.shutdown(); }
+  });
+
+  it('regression: numbering carries on after a review is stopped and reopened, so an answer marks one note', async () => {
+    const daemon = await daemonIn(freshState());
+    try {
+      const { file } = fixture();
+      const url = daemon.open(file).url;
+      const send = (...texts) => fetch(`${url}__kaya/feedback`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ items: texts.map((text) => ({ text })) }) });
+      const poll = async () => (await (await fetch(`${url}__kaya/poll?format=json`)).json()).feedback.map((f) => f.id);
+      await send('one', 'two');
+      expect(await poll()).toEqual(['n1', 'n2']);
+      // never collected: the forced stop drops it from the queue, its number stays taken
+      await send('three');
+      await fetch(`${url}__kaya/stop`, { method: 'POST' });
+      await new Promise((r) => setTimeout(r, 30));
+      daemon.open(file);
+      await send('four');
+      expect(await poll()).toEqual(['n4']);
+      await fetch(`${url}__kaya/reply`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ receipt: [{ id: 'n4', outcome: 'addressed' }] }) });
+      const { history } = await (await fetch(`${url}__kaya/state`)).json();
+      expect(history.filter((h) => h.role === 'you').map((h) => [h.id, h.status])).toEqual([['n1', 'seen'], ['n2', 'seen'], ['n3', 'sent'], ['n4', 'addressed']]);
+    } finally { await daemon.shutdown(); }
+  });
+
+  it('regression: in a history that already repeats an id, an answer marks only the newest holder', async () => {
+    const state = freshState();
+    const daemon = await daemonIn(state);
+    try {
+      const { file } = fixture();
+      writeFileSync(historyPath(file), JSON.stringify([
+        { role: 'you', id: 'n2', text: 'before the stop', status: 'seen' },
+        { role: 'you', id: 'n1', text: 'old', status: 'seen' },
+        { role: 'you', id: 'n1', text: 'repeated', status: 'seen' },
+      ]));
+      const url = daemon.open(file).url;
+      await fetch(`${url}__kaya/feedback`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ items: [{ text: 'new' }] }) });
+      const d = await (await fetch(`${url}__kaya/poll?format=json`)).json();
+      expect(d.feedback.map((f) => f.id)).toEqual(['n3']);          // after the highest, not the last
+      const session = daemon.session(urlKeyFor(file));
+      session.setNoteStatus(['n1'], 'addressed');
+      expect(session.history.map((h) => [h.text, h.status])).toEqual([['before the stop', 'seen'], ['old', 'seen'], ['repeated', 'addressed'], ['new', 'seen']]);
     } finally { await daemon.shutdown(); }
   });
 
