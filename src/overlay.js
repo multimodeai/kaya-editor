@@ -405,7 +405,7 @@ export const OVERLAY_SCRIPT = `
   }
   pendingEl.addEventListener('click', function(e){
     const x=e.target && e.target.getAttribute && e.target.getAttribute('data-i');
-    if(x!=null){ state.queued.splice(Number(x),1); renderPending(); return; }
+    if(x!=null){ const gone=state.queued.splice(Number(x),1)[0]; renderPending(); if(gone&&gone.askId) markAsk(gone.askId); return; }
     // Anywhere else on a queued note opens it for editing before it is sent.
     const item=e.target && e.target.closest && e.target.closest('[data-edit]');
     if(!item) return;
@@ -695,7 +695,17 @@ export const OVERLAY_SCRIPT = `
     }
     addQueued({ ref: label||id, note: askText(id,value), display: (label||id)+': '+value,
                 agentText: askText(id,value), selector:'[data-kaya-ask="'+id+'"]',
-                selectedText:null, askId:id });
+                selectedText:null, askId:id, askValue:value });
+  }
+  // A button looks picked exactly when its answer is in the queue.
+  function markAsk(id){
+    const item=state.queued.find(function(it){ return it.askId===id; });
+    document.querySelectorAll('[data-kaya-ask]').forEach(function(el){
+      if(el.getAttribute('data-kaya-ask')!==id) return;
+      el.querySelectorAll('.kaya-ask-opt').forEach(function(x){
+        x.classList.toggle('kaya-on', !!item && x.getAttribute('data-kaya-value')===item.askValue);
+      });
+    });
   }
   function hydrateAsks(){
     const nodes=document.querySelectorAll('[data-kaya-ask]');
@@ -728,6 +738,7 @@ export const OVERLAY_SCRIPT = `
           b.appendChild(document.createTextNode(' ')); b.appendChild(tag);
         }
         b.setAttribute('data-kaya-action','ask');
+        b.setAttribute('data-kaya-value', opt);
         b.addEventListener('click', function(){
           row.querySelectorAll('.kaya-ask-opt').forEach(function(x){ x.classList.remove('kaya-on'); });
           b.classList.add('kaya-on');
@@ -739,6 +750,8 @@ export const OVERLAY_SCRIPT = `
     }
   }
   hydrateAsks();
+  // The queue was restored before these buttons existed, so mark them now.
+  state.queued.forEach(function(it){ if(it.askId) markAsk(it.askId); });
   validateAnchors();
   let ofT=null;
   function scheduleOverflow(){ clearTimeout(ofT); ofT=setTimeout(checkOverflow, 250); }

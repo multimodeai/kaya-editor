@@ -1613,6 +1613,44 @@ window.addEventListener('load', async () => {
     expect(rec.staged).toEqual(['[ask] approach = patch']);
   }, 30000);
 
+  it.skipIf(!chrome)('regression: a reload shows the picked answer as picked again', async () => {
+    const dom = await servedDom(`<!doctype html><html><body><main>${APPROACH}
+<script type="application/json" id="report"></script></main><script>
+${HELPERS}
+window.addEventListener('load', async () => {
+  await wait(500);
+  const saved = sessionStorage.getItem('before-reload');
+  if (!saved) {
+    sessionStorage.setItem('before-reload', JSON.stringify(await pick('rewrite')));
+    location.reload();
+    return;
+  }
+  document.getElementById('report').textContent = JSON.stringify({ before: JSON.parse(saved), after: { look: look(), staged: staged() } });
+});
+</script></body></html>`);
+    const { before, after } = pageReport(dom);
+    expect(before.look[0].fill).not.toBe(before.look[1].fill);
+    expect(after).toEqual(before);
+  }, 30000);
+
+  it.skipIf(!chrome)('regression: removing a queued answer clears its button', async () => {
+    const dom = await servedDom(`<!doctype html><html><body><main>${APPROACH}
+<script type="application/json" id="report"></script></main><script>
+${HELPERS}
+window.addEventListener('load', async () => {
+  await wait(500);
+  const before = look();
+  await pick('rewrite');
+  document.querySelector('#kaya-convo .kaya-pi-x').click();
+  await wait(400);
+  document.getElementById('report').textContent = JSON.stringify({ before, after: look(), staged: staged() });
+});
+</script></body></html>`);
+    const { before, after, staged } = pageReport(dom);
+    expect(staged).toEqual([]);
+    expect(after).toEqual(before);
+  }, 30000);
+
   it('kaya --help tells agents to mark the recommended option instead of writing it into the text', async () => {
     const { code, stdout } = await kaya(['--help']);
     expect(code).toBe(0);
