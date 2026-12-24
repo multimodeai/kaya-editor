@@ -1159,8 +1159,9 @@ export function injectOverlay(html, sessionKey, base) {
 }
 
 // Default the review canvas to dark. Injected early (top of <head>) so an
-// artifact that declares its own theme still wins; only pages that leave the
-// background unset fall through to this dark default.
+// artifact that declares its own theme still wins. In the browser,
+// chooseBaseTheme removes it from a page that paints its own html or body
+// background, so only pages that leave both unset keep this dark default.
 export function injectBaseTheme(html) {
   const style = '<style id="kaya-base">html{background:#0b0b0b;color-scheme:dark}body{background-color:#0f0f0f;color:#e8e8e8}</style>';
   return insertAfterStartTag(html, 'head', style) ?? insertAfterStartTag(html, 'html', style) ?? `${style}${html}`;
