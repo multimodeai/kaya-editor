@@ -5,7 +5,7 @@ export const OVERLAY_SCRIPT = `
   const base = '__KAYA_BASE__';
   const html = document.documentElement;
   const state = { annotate:false, queued:[], ended:false, lastReply:'', suppressClick:false, ctx:null, ref:null,
-    sendFailed:false, offline:false, retryEnd:false };
+    sendFailed:'', offline:'', uploading:0 };
   const clientId = 'c' + Math.random().toString(36).slice(2, 12);
 
   // Kaya's dark default should only paint a page that sets no background of its
@@ -46,7 +46,6 @@ export const OVERLAY_SCRIPT = `
       const v=JSON.parse(raw); return v && Array.isArray(v.queued) ? v : null;
     }catch(_e){ return null; }
   }
-  function clearStage(){ try{ sessionStorage.removeItem(STAGE_KEY); }catch(_e){} }
   function esc(s){ return String(s==null?'':s).replace(/[&<>"]/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]; }); }
   // Cut between characters, never inside one: an emoji is two UTF-16 units, and a
   // cut between them saved half an emoji in the label kept with each sent note.
@@ -85,8 +84,9 @@ export const OVERLAY_SCRIPT = `
     + '<div class="kaya-log" data-log data-kaya-reply></div>'
     + '<div class="kaya-pending" data-pending></div>'
     + '<div class="kaya-otherbanner" data-otherbanner><span data-otherbanner-text>This review is open in another tab.</span> <button data-takeover>Take over here</button></div>'
-    + '<div class="kaya-connbar" data-connnotice><span data-connnotice-text></span><button class="kaya-connretry" data-retry>Retry</button></div>'
+    + '<div class="kaya-connbar" data-connnotice></div>'
     + '<div class="kaya-composer"><textarea data-input placeholder="Write a message for the agent..."></textarea>'
+    + '<div class="kaya-atterror" data-att-error></div>'
     + '<div class="kaya-sendhint" data-sendhint></div>'
     + '<div class="kaya-send-row"><button class="kaya-btn-primary" data-send>Send to Agent</button><button class="kaya-btn-ghost" data-end>Send &amp; End</button></div></div>';
 
@@ -100,13 +100,19 @@ export const OVERLAY_SCRIPT = `
   const q = function(sel,r){ return (r||convo).querySelector(sel); };
   const logEl = q('[data-log]'); const composerInput = q('[data-input]'); const pendingEl = q('[data-pending]'); const countEl = q('[data-count]');
   const presenceEl = q('[data-presence]'); const noListenEl = q('[data-nolisten]');
+  const connNoticeEl = q('[data-connnotice]'); const composerError = q('[data-att-error]');
   const annBox = nav.querySelector('[data-kaya-annotate-toggle]');
   const overflowBtn = nav.querySelector('[data-overflow]');
   if(overflowBtn) overflowBtn.addEventListener('click', cycleOverflow);
   const popHead = pop.querySelector('[data-pop-head]'); const popInput = pop.querySelector('[data-pop-input]');
   const popError = pop.querySelector('[data-pop-error]');
-  function showPopError(text){ if(!popError) return; popError.textContent=text||''; popError.classList.toggle('kaya-show', !!text); }
-  function popDrafting(){ return pop.classList.contains('kaya-show') && (popInput.value.length>0 || ((state.pendingAttachments||[]).length>0)); }
+  function showError(el, text){ el.textContent=text; el.classList.toggle('kaya-show', !!text); }
+  // A reload keeps the composer's text but drops anything else not sent yet: an
+  // open note box's text, and images attached or still uploading.
+  function safeToReload(){
+    return !state.queued.length && !state.pendingAttachments.length && !state.uploading
+      && !(pop.classList.contains('kaya-show') && popInput.value);
+  }
 
   // On a wide screen the conversation can be folded away to give the artifact the
   // full width. The choice is kept per review across reloads, and the navbar
@@ -128,11 +134,12 @@ export const OVERLAY_SCRIPT = `
     const hidden = convo.classList.contains('kaya-collapsed');
     convoShowBtn.style.display = hidden ? 'inline-flex' : 'none';
     if(!hidden) return;
-    const parts=['Conversation'];
+    const parts=['Conversation'], problem=connectionProblem();
+    if(problem) parts.push(problem.label);
     if(state.queued.length) parts.push(state.queued.length+' queued');
     if(state.unseenReplies) parts.push(state.unseenReplies===1 ? '1 new reply' : state.unseenReplies+' new replies');
     convoShowBtn.textContent=parts.join(' \\u00b7 ');
-    convoShowBtn.classList.toggle('kaya-new', !!state.unseenReplies);
+    convoShowBtn.classList.toggle('kaya-new', !!(state.unseenReplies || problem));
   }
   function layout(){
     const bottom = window.innerWidth < 980;
@@ -321,7 +328,7 @@ export const OVERLAY_SCRIPT = `
     const editing = state.editing!=null && state.queued[state.editing];
     popHead.innerHTML=(editing ? 'Edit note on ' : 'Annotate ')+'<b>'+esc(ref||'your message')+'</b>';
     popInput.value = editing ? (editing.note||'') : '';
-    showPopError('');
+    showError(popError, '');
     popQueueBtn.textContent = editing ? 'Save' : 'Queue';
     if(state.showAttachCount) state.showAttachCount();
     pop.classList.add('kaya-show');
@@ -333,16 +340,12 @@ export const OVERLAY_SCRIPT = `
   }
   function closePop(){
     pop.classList.remove('kaya-show'); state.ctx=null; state.ref=null; state.editing=null; hideHl();
-    showPopError('');
+    showError(popError, '');
     // Anything pasted onto an abandoned note is abandoned with it, or it would
     // silently reattach to whatever note is written next.
     if(state.pendingAttachments && state.pendingAttachments.length){
       state.pendingAttachments.length=0;
       if(state.showAttachCount) state.showAttachCount();
-    }
-    if(state.needsReload && !state.queued.length){
-      state.needsReload=false; state.leaving=true;
-      setTimeout(function(){ location.reload(); }, 0);
     }
   }
   pop.querySelector('[data-pop-cancel]').addEventListener('click', closePop);
@@ -423,7 +426,8 @@ export const OVERLAY_SCRIPT = `
     saveStage();
     countEl.textContent=String(state.queued.length);
     countEl.classList.toggle('kaya-on', state.queued.length>0);
-    syncConvoBtn();
+    if(!state.queued.length) state.sendFailed='';
+    renderConnectionNotice();
     pendingEl.innerHTML=state.queued.map(function(it,i){
       const st = it.anchorState||'ok';
       const badge = st==='stale' ? '<span class="kaya-pi-badge kaya-stale">anchor lost</span>'
@@ -512,6 +516,10 @@ export const OVERLAY_SCRIPT = `
       r.readAsDataURL(file);
     });
   }
+  async function serverReason(r){
+    try{ const d=await r.json(); if(d && d.error) return d.error; }catch(_e){}
+    return 'error '+r.status;
+  }
   async function uploadAttachment(file){
     const limit=5*1024*1024;
     if(file.size>limit) return { error:'Image not attached: it is larger than 5 MB.' };
@@ -520,34 +528,27 @@ export const OVERLAY_SCRIPT = `
       const r=await fetch(base+'/attach',{method:'POST',headers:{'content-type':'application/json'},
         body:JSON.stringify({ mime:file.type, name:file.name||'pasted', data:data })});
       if(!r.ok){
-        let reason='';
-        try{ const d=await r.json(); reason=(d&&d.error)||''; }catch(_e){}
-        if(reason==='attachment too large') return { error:'Image not attached: it is larger than 5 MB.' };
-        return { error:'Image not attached'+(reason?': '+reason:'.') };
+        return { error:'Image not attached: '+(await serverReason(r))+'.' };
       }
-      const value=await r.json();
-      return { path:value.path, value:value };
+      return await r.json();
     }catch(_e){ return { error:'Image not attached: the review server could not be reached.' }; }
   }
   // Pending uploads for the note being written right now, moved onto the item
   // when it is queued.
   state.pendingAttachments=[];
   function wireAttach(el, badge, errorEl){
-    if(!el) return;
     const take=async function(e){
       const files=attachmentsFrom(e); if(!files.length) return;
       e.preventDefault();
-      for(let i=0;i<files.length && state.pendingAttachments.length<10;i++){
-        const a=await uploadAttachment(files[i]);
-        if(a && a.path){
-          state.pendingAttachments.push(a);
-          if(errorEl){ errorEl.textContent=''; errorEl.classList.remove('kaya-show'); }
-        } else if(a && a.error){
-          if(errorEl){ errorEl.textContent=a.error; errorEl.classList.add('kaya-show'); }
-          else { showSendHint(a.error); }
-        }
+      showError(errorEl, '');
+      state.uploading++;
+      for(let i=0;i<files.length;i++){
+        const a=state.pendingAttachments.length<10 ? await uploadAttachment(files[i]) : { error:'Image not attached: a note holds up to 10 images.' };
+        if(a.path) state.pendingAttachments.push(a);
+        else showError(errorEl, a.error);
       }
-      if(badge) badge();
+      state.uploading--;
+      badge();
     };
     el.addEventListener('paste', take);
     el.addEventListener('drop', take);
@@ -566,7 +567,10 @@ export const OVERLAY_SCRIPT = `
     }catch(_e){ return null; }
   }
   async function send(endAfter){
-    if(state.ended) return false;
+    if(state.ended){
+      if(state.queued.length){ state.sendFailed='this review had ended'; renderConnectionNotice(); }
+      return false;
+    }
     const msg=composerInput.value.trim();
     // Notes typed in another tab stay in that tab and are sent only from there.
     // Ending from here would strand them, so Send & End holds off and says why;
@@ -580,7 +584,7 @@ export const OVERLAY_SCRIPT = `
       return false;
     }
     hideSendHint();
-    if(msg){ state.queued.push({ ref:null, note:msg, display:msg, agentText:msg, attachments:state.pendingAttachments.splice(0) }); composerInput.value=''; renderPending(); }
+    if(msg){ state.queued.push({ ref:null, note:msg, display:msg, agentText:msg, attachments:state.pendingAttachments.splice(0) }); composerInput.value=''; showError(composerError, ''); renderPending(); }
     if(!state.queued.length && !endAfter) return true;
     sendBtn.disabled=true; endBtn.disabled=true;
     const items=state.queued.map(function(it){
@@ -589,32 +593,24 @@ export const OVERLAY_SCRIPT = `
       const outText = it.anchorState==='stale' ? '[stale] '+it.agentText : it.agentText;
       return { text: outText, tag:'comment', selector: it.selector, selectedText: it.selectedText, ref: it.ref||null, attachments: it.attachments||[] };
     });
-    let ok=false;
-    const post=function(snapshot){
-      return fetch(base+'/feedback',{method:'POST',headers:{'content-type':'application/json'},
-        body:JSON.stringify({ items:items, endSession: !!endAfter, snapshot: snapshot, client: clientId })});
+    // Resolves to why the batch was not delivered, or '' once it was.
+    const post=async function(snapshot){
+      try{
+        const r=await fetch(base+'/feedback',{method:'POST',headers:{'content-type':'application/json'},
+          body:JSON.stringify({ items:items, endSession: !!endAfter, snapshot: snapshot, client: clientId })});
+        if(r.ok) return '';
+        if(r.status===409){ state.ended=true; return 'this review had ended'; }
+        return 'the review server refused it ('+(await serverReason(r))+')';
+      }catch(_e){ return 'the review server could not be reached'; }
     };
-    try{
-      const res=await post(domSnapshot());
-      ok=res.ok;
-      // The snapshot is a nice-to-have; the notes are not. If the batch was
-      // rejected, try once more without it rather than lose what was typed.
-      if(!ok){ try{ ok=(await post(null)).ok; }catch(_e2){ ok=false; } }
-    }catch(_e){
-      try{ ok=(await post(null)).ok; }catch(_e2){ ok=false; }
-    }
-    if(!ok){ applyEnded(); state.sendFailed=true; state.retryEnd=!!endAfter; renderConnectionNotice(); return false; }  // rejected/failed atomically - state.queued was never touched, so it is still all there to retry
-    state.queued=[]; renderPending(); clearStage();
-    state.sendFailed=false; state.retryEnd=false; renderConnectionNotice();
+    let failure=await post(domSnapshot());
+    // The snapshot is a nice-to-have; the notes are not. If the batch was
+    // rejected, try once more without it rather than lose what was typed.
+    if(failure && !state.ended) failure=await post(null);
+    if(failure){ applyEnded(); state.sendFailed=failure; renderConnectionNotice(); return false; }  // rejected/failed atomically - state.queued was never touched, so it is still all there to retry
+    state.queued=[]; renderPending();
     if(endAfter) state.ended=true;
     applyEnded();
-    if(state.needsReload){
-      state.needsReload=false;
-      await refresh();  // let the just-sent messages render into the log before navigating away
-      state.leaving=true;
-      setTimeout(function(){ location.reload(); }, 600);
-      return true;
-    }
     refresh();
     return true;
   }
@@ -633,38 +629,29 @@ export const OVERLAY_SCRIPT = `
       countEl.classList.toggle('kaya-on', state.queued.length>0 || n>0);
     };
     wireAttach(popInput, show, popError);
-    wireAttach(composerInput, show);
+    wireAttach(composerInput, show, composerError);
     state.showAttachCount=show;
   })();
   const sendHintEl=q('[data-sendhint]');
   function showSendHint(text){ sendHintEl.textContent=text; sendHintEl.classList.add('kaya-show'); }
   function hideSendHint(){ sendHintEl.classList.remove('kaya-show'); }
-  const connNoticeEl=q('[data-connnotice]');
-  const connNoticeText=connNoticeEl?connNoticeEl.querySelector('[data-connnotice-text]'):null;
-  const retryBtn=connNoticeEl?connNoticeEl.querySelector('[data-retry]'):null;
-  function renderConnectionNotice(){
-    if(!connNoticeEl) return;
-    if(state.sendFailed){
-      const n=state.queued.length;
-      connNoticeText.textContent = n
-        ? 'Not delivered: the review server could not be reached. Your '+n+' note'+(n===1?' is':'s are')+' still kept here.'
-        : 'Not delivered: the review server could not be reached.';
-      if(retryBtn) retryBtn.textContent='Retry send';
-      connNoticeEl.classList.add('kaya-show');
-      return;
+  // Why notes are not getting through right now, or null. The short label goes on
+  // the navbar button, as the notice itself is hidden while the panel is folded.
+  function connectionProblem(){
+    const n=state.queued.length;
+    if(state.sendFailed && (n || !state.ended)){
+      return { label:'Not delivered', text:'Not delivered: '+state.sendFailed+'.'
+        +(n ? ' Your '+n+' note'+(n===1?' is':'s are')+' still kept here.' : '')
+        +(state.ended ? ' Reopen the review, then press Send again.' : ' Press Send (or Send & End) again.') };
     }
-    if(state.offline){
-      connNoticeText.textContent='Cannot reach the review server. Any unsent notes are still kept here.';
-      if(retryBtn) retryBtn.textContent='Retry';
-      connNoticeEl.classList.add('kaya-show');
-      return;
-    }
-    connNoticeEl.classList.remove('kaya-show');
+    if(state.offline) return { label:'Not connected', text:state.offline+' Any unsent notes are still kept here. Kaya keeps trying to reconnect.' };
+    return null;
   }
-  if(retryBtn) retryBtn.addEventListener('click', function(){
-    if(state.sendFailed) send(!!state.retryEnd);
-    else refresh();
-  });
+  function renderConnectionNotice(){
+    const problem=connectionProblem();
+    showError(connNoticeEl, problem ? problem.text : '');
+    syncConvoBtn();
+  }
   // Sign off when this tab goes away, so a reload is never counted as a second
   // tab still holding the notes the reload has just restored here.
   window.addEventListener('pagehide', function(){ try{ fetch(base+'/state?client='+clientId+'&leaving=1',{keepalive:true}); }catch(_e){} });
@@ -1039,14 +1026,19 @@ export const OVERLAY_SCRIPT = `
 
   logEl.innerHTML='<div class="kaya-empty">No messages yet.<br>Flip on <b>Annotate</b>, click a box or select some text, add a note, then <b>Send to Agent</b>.</div>';
   async function refresh(){
-    try{ const r=await fetch(base+'/state?client='+clientId+'&staged='+state.queued.length);
-      if(!r.ok){ state.offline=true; renderConnectionNotice(); return; }
-      const d=await r.json();
-      state.offline=false; renderConnectionNotice();
+    let d=null;
+    try{
+      const r=await fetch(base+'/state?client='+clientId+'&staged='+state.queued.length);
+      if(r.ok) d=await r.json();
+      else state.offline='The review server refused this page ('+(await serverReason(r))+').';
+    }catch(_e){ state.offline='Cannot reach the review server.'; }
+    if(!d){ renderConnectionNotice(); return; }
+    state.offline='';
+    try{
       state.history=d.history||[];
       renderHistory(state.history, d.presence); markAsks();
       renderPresence(d.presence);
-      state.ended=Boolean(d.ended); applyEnded();
+      state.ended=Boolean(d.ended); applyEnded(); renderConnectionNotice();
       state.elsewhere = d.stagedElsewhere||0;
       renderOtherTabs(d);
       state.agentReplies = state.history.filter(function(m){ return m.role==='agent'; }).length;
@@ -1054,17 +1046,17 @@ export const OVERLAY_SCRIPT = `
       state.unseenReplies = Math.max(0, state.agentReplies-state.seenReplies);
       syncConvoBtn();
       // The agent rewrote the artifact on disk -> reload so the body reflects it
-      // (the conversation persists on the server). Only when nothing is staged,
-      // so we never drop unsent annotations; otherwise reload after the next send.
+      // (the conversation persists on the server). While the reviewer has anything
+      // unsent it waits, and the first check-in that finds it safe reloads.
       if(d.fileMtime){
         if(state.fileMtime==null){ state.fileMtime=d.fileMtime; validateAnchors(); }
         else if(d.fileMtime!==state.fileMtime){
           state.fileMtime=d.fileMtime;
-          if(!state.queued.length && !popDrafting()){ location.reload(); return; }
           state.needsReload=true;
         }
       }
-    } catch(_e){ state.offline=true; renderConnectionNotice(); }
+      if(state.needsReload && safeToReload()) location.reload();
+    } catch(_e){}
   }
   refresh(); window.setInterval(refresh, 1200);
 })();

@@ -5,7 +5,8 @@ import { injectOverlay, injectBaseTheme, injectTitle } from './overlay.js';
 import { injectFavicon } from './favicon.js';
 import {
   removeRegistry, writeRegistry, readHistory, writeHistory, listRegistries, writeSnapshot, writeAttachment, pruneScratch,
-  urlKeyFor, readSessionState, writeSessionState, removeSessionState, listSessionStates, writeDaemon, removeDaemon,
+  keyFor, urlKeyFor, readSessionState, writeSessionState, removeSessionState, listSessionStates, writeDaemon, removeDaemon,
+  daemonRecords, moveOldState, oldStateKeys,
 } from './registry.js';
 import { DEFAULT_PORT } from './constants.js';
 import { VERSION } from './version.js';
@@ -25,8 +26,9 @@ const CLIENT_STALE_MS = 6000;
 // A hidden browser tab may only run its heartbeat once a minute, so an open tab
 // that has typed but not sent notes must keep counting as holding them well past
 // CLIENT_STALE_MS. Its staged count is cleared at once on page unload, and only
-// forgotten by this fallback if a tab disappears without signing off.
-const STAGED_STALE_MS = 24 * 60 * 60 * 1000;
+// forgotten by this fallback if a tab disappears without signing off. Kept short:
+// a tab restored after a crash reports its notes again under a new client id.
+const STAGED_STALE_MS = 3 * 60 * 1000;
 // A reload drops the heartbeat for about a second, so the disconnect signal has
 // to wait longer than that before calling a tab gone.
 // KAYA_DISCONNECT_GRACE_MS lengthens it for slow machines or flaky connections.
@@ -169,6 +171,15 @@ function legacyPollText(d) {
     ? `next_step: address every numbered item above, apply the changes, then run \`kaya poll <file> --agent-reply "<what changed>"\` again BEFORE replying to the user anywhere else. Do not answer outside Kaya while this review is open. Poll delivery consumes the response, so read it completely.\n`
     : '';
   return `${feedback}${feedback ? '\n\n' : ''}session_ended: ${d.ended ? 'true' : 'false'}\n${heldLine}${snapshotLine}${disconnectedLines}${nextStepLine}`;
+}
+
+// What the server a record names answers, or null when nothing does. Whoever
+// answers may not be the server the record meant: callers check that.
+export async function recordHealth(record) {
+  try {
+    const response = await fetch(`http://${record.host || '127.0.0.1'}:${record.port}/__kaya/health`, { signal: AbortSignal.timeout(800) });
+    return response.ok ? await response.json() : null;
+  } catch (_error) { return null; }
 }
 
 // One review: its queue, conversation, presence and routes, independent of how
@@ -741,16 +752,22 @@ export class KayaDaemon {
   url(file) { return `${this.address()}s/${urlKeyFor(file)}/`; }
 
   start() {
-    // Reviews survive a restart: reload every one that was open.
-    for (const entry of listSessionStates()) {
-      if (isReviewableFile(entry.file)) this.known.set(urlKeyFor(entry.file), entry.file);
-    }
-    this.server = createServer(guarded((request, response) => this.handle(request, response)));
+    let ready;
+    const loaded = new Promise((resolveLoaded) => { ready = resolveLoaded; });
+    this.server = createServer(guarded(async (request, response) => { await loaded; return this.handle(request, response); }));
     return new Promise((resolveStart, rejectStart) => {
       this.server.once('error', rejectStart);
-      this.server.listen(this.port, this.host, () => {
+      this.server.listen(this.port, this.host, async () => {
         this.server.off('error', rejectStart);
         this.port = this.server.address().port;
+        // Holding the port means the server this one replaces has stopped, and
+        // that no other new server is moving the same files.
+        await this.moveOldReviews();
+        // Reviews survive a restart: reload every one that was open.
+        for (const entry of listSessionStates()) {
+          if (isReviewableFile(entry.file)) this.known.set(urlKeyFor(entry.file), entry.file);
+        }
+        ready();
         console.log(`${new Date().toISOString()} [kaya] shared server ${VERSION} listening on ${this.address()}`);
         writeDaemon({ port: this.port, host: this.host, pid: process.pid, version: VERSION });
         this.idleTimer = setInterval(() => this.checkIdle(), Math.min(60000, Math.max(1000, this.idleMs / 4)));
@@ -758,6 +775,23 @@ export class KayaDaemon {
         resolveStart(this);
       });
     });
+  }
+
+  // Bring over state an older kaya left in the temp folder, except for reviews a
+  // server from that kaya is still running and writing there.
+  async moveOldReviews() {
+    const keys = oldStateKeys();
+    if (!keys.length) return;
+    const others = await Promise.all(daemonRecords().filter((r) => r.port !== this.port).map(async (r) => {
+      const health = await recordHealth(r);
+      return health?.daemon && health.pid === r.pid;
+    }));
+    if (others.some(Boolean)) return;
+    const running = await Promise.all(listRegistries().filter((r) => r.file && r.port && r.port !== this.port).map(async (r) => {
+      const health = await recordHealth(r);
+      return health && !health.daemon && health.file === r.file ? keyFor(r.file) : null;
+    }));
+    for (const key of keys) if (!running.includes(key)) moveOldState(key);
   }
 
   session(urlKey) {
@@ -781,8 +815,10 @@ export class KayaDaemon {
     const urlKey = urlKeyFor(target);
     const created = !this.known.has(urlKey);
     if (created) {
+      // A per-file server from an older kaya may have stopped since this one started.
+      moveOldState(keyFor(target));
       this.known.set(urlKey, target);
-      writeSessionState(target, { ended: false, endedBy: null, queue: [] });
+      if (!readSessionState(target)) writeSessionState(target, { ended: false, endedBy: null, queue: [] });
     }
     const session = this.session(urlKey);
     return { url: this.url(target), created, ...session.describe() };

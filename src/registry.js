@@ -1,61 +1,74 @@
 import { createHash } from 'node:crypto';
-import { constants as fsConstants, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 // Before 0.4.10 the state folder sat in the system temp folder, which macOS
-// empties on restart. Move whatever is there into the home folder once, without
-// ever overwriting newer state already in the home folder, and leave the old
-// copy untouched unless every copied file is verified byte for byte.
-function migrateTempState(legacy, directory) {
-  if (resolve(legacy) === resolve(directory)) return;
-  let entries;
-  try {
-    if (!statSync(legacy).isDirectory()) return;
-    entries = readdirSync(legacy);
-  } catch (_error) { return; }
-  if (!entries.length) return;
-  // Unexpected layout (subdirectories, symlinks): leave the old folder alone.
-  for (const name of entries) {
-    try { if (!statSync(join(legacy, name)).isFile()) return; }
-    catch (_error) { return; }
-  }
-  mkdirSync(directory, { recursive: true });
-  for (const name of entries) {
-    const source = join(legacy, name);
-    const target = join(directory, name);
-    // Never overwrite state the new folder already holds: it may be newer.
-    if (existsSync(target)) continue;
-    try {
-      copyFileSync(source, target, fsConstants.COPYFILE_EXCL);
-      const original = readFileSync(source);
-      const copy = readFileSync(target);
-      if (!original.equals(copy)) {
-        try { unlinkSync(target); } catch (_error) { /* leave it for inspection */ }
-        return;
-      }
-    } catch (_error) {
-      // Another process may have created the target while we copied; treat that
-      // as newer state too. Any other failure leaves the old folder untouched.
-      if (existsSync(target)) continue;
-      return;
-    }
-  }
-  // Every file is either verified copied or already present in the new folder.
-  try { rmSync(legacy, { recursive: true, force: true }); } catch (_error) { /* best effort */ }
-}
+// empties on restart. It is never used as the state folder any more, not even
+// when an older kaya that is still running pins a new server to it.
+function oldDefaultDirectory() { return join(tmpdir(), 'kaya-editor'); }
 
 export function registryDirectory() {
-  const configured = process.env.KAYA_STATE_DIR;
-  if (configured) {
-    const directory = resolve(configured);
-    mkdirSync(directory, { recursive: true });
-    return directory;
+  const home = defaultStateDirectory();
+  const configured = process.env.KAYA_STATE_DIR && resolve(process.env.KAYA_STATE_DIR);
+  if (configured && configured !== home && configured !== oldDefaultDirectory()) {
+    mkdirSync(configured, { recursive: true });
+    return configured;
   }
-  const directory = defaultStateDirectory();
-  migrateTempState(join(tmpdir(), 'kaya-editor'), directory);
-  mkdirSync(directory, { recursive: true });
-  return directory;
+  // Conversations, screenshots and page snapshots: for this user only.
+  mkdirSync(home, { recursive: true, mode: 0o700 });
+  try { chmodSync(home, 0o700); } catch (_error) { /* not ours to change */ }
+  return home;
+}
+
+// Where records of servers may be found: the state folder, then the old one, as
+// a server from an older kaya keeps its record and its state there until it stops.
+function recordDirectories() {
+  const directory = registryDirectory();
+  return directory === defaultStateDirectory() ? [directory, oldDefaultDirectory()] : [directory];
+}
+
+function readJson(path) {
+  try { return JSON.parse(readFileSync(path, 'utf8')); }
+  catch (_error) { return undefined; }
+}
+
+// Reviews whose state is still in the old folder, by key.
+export function oldStateKeys() {
+  const [, old] = recordDirectories();
+  if (!old) return [];
+  try { return [...new Set(readdirSync(old).map((name) => /^([0-9a-f]{24})\.(session|history)\.json$/.exec(name)?.[1]).filter(Boolean))]; }
+  catch (_error) { return []; }
+}
+
+// Move one review's state out of the old folder. Only call this once no server
+// is writing there for that review. Images and snapshots are copied, not moved:
+// a browser tab or an agent may still hold their old paths. When both folders
+// hold a file, the newer one is used and the other set aside as *.replaced.
+export function moveOldState(key) {
+  const [directory, old] = recordDirectories();
+  if (!old) return;
+  const move = (name, convert) => {
+    const source = join(old, name);
+    const target = join(directory, name);
+    if (!existsSync(source)) return;
+    const taken = existsSync(target);
+    if (taken && statSync(target).mtimeMs >= statSync(source).mtimeMs) return renameSync(source, `${source}.replaced`);
+    const content = convert(readFileSync(source, 'utf8'));
+    writeFileSync(`${target}.part`, content);
+    if (taken) renameSync(target, `${target}.replaced`);
+    renameSync(`${target}.part`, target);
+    unlinkSync(source);
+  };
+  try {
+    move(`${key}.history.json`, (text) => text);
+    move(`${key}.session.json`, (text) => {
+      for (const name of readdirSync(old)) {
+        if ((name.startsWith(`${key}.att-`) || name.startsWith(`${key}.snap-`)) && !existsSync(join(directory, name))) copyFileSync(join(old, name), join(directory, name));
+      }
+      return JSON.stringify(JSON.parse(text, (_key, value) => (typeof value === 'string' ? value.replaceAll(join(old, `${key}.`), join(directory, `${key}.`)) : value)));
+    });
+  } catch (error) { console.error(`${new Date().toISOString()} [kaya] state of review ${key} left in ${old}: ${error.message}`); }
 }
 
 // One dated log per day for the shared server, in the state folder.
@@ -76,9 +89,10 @@ export function urlKeyFor(file) { return keyFor(file).slice(0, 12); }
 
 export function daemonPath() { return join(registryDirectory(), 'daemon.json'); }
 
-export function readDaemon() {
-  try { return JSON.parse(readFileSync(daemonPath(), 'utf8')); }
-  catch (_error) { return undefined; }
+export function readDaemon() { return readJson(daemonPath()); }
+
+export function daemonRecords() {
+  return recordDirectories().map((directory) => readJson(join(directory, 'daemon.json'))).filter(Boolean);
 }
 
 export function writeDaemon(value) { writeFileSync(daemonPath(), JSON.stringify(value, null, 2)); }
@@ -174,10 +188,7 @@ export function writeRegistry(file, value) {
 }
 
 export function readRegistry(file) {
-  const path = registryPath(file);
-  if (!existsSync(path)) return undefined;
-  try { return JSON.parse(readFileSync(path, 'utf8')); }
-  catch (_error) { return undefined; }
+  return recordDirectories().map((directory) => readJson(join(directory, `${keyFor(file)}.json`))).find(Boolean);
 }
 
 export function removeRegistry(file) {
@@ -188,10 +199,8 @@ export function removeRegistry(file) {
 export function listRegistries() {
   // Only the per-file server records from before the shared server: <key>.json.
   // History, session-state and daemon files live alongside and are not servers.
-  return readdirSync(registryDirectory()).filter((name) => /^[0-9a-f]{24}\.json$/.test(name)).map((name) => {
-    try { return JSON.parse(readFileSync(join(registryDirectory(), name), 'utf8')); }
-    catch (_error) { return undefined; }
-  }).filter(Boolean);
+  return recordDirectories().filter((directory) => existsSync(directory)).flatMap((directory) => readdirSync(directory)
+    .filter((name) => /^[0-9a-f]{24}\.json$/.test(name)).map((name) => readJson(join(directory, name)))).filter(Boolean);
 }
 
 export function defaultStateDirectory() { return join(homedir(), '.kaya-editor'); }

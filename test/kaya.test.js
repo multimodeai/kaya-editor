@@ -1,10 +1,10 @@
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { exportHtml, inlineAssets } from '../src/export.js';
-import { historyPath, serverLogPath, urlKeyFor } from '../src/registry.js';
+import { historyPath, keyFor, serverLogPath, urlKeyFor } from '../src/registry.js';
 import { KayaReviewServer } from '../src/server.js';
 import { browserCommand } from '../src/mermaid.js';
 
@@ -590,30 +590,12 @@ describe('staged annotations survive reload', () => {
     expect(overlayMarkup('/tmp/one.html')).toContain(ka); // stable across calls
   });
 
-  it('wires save, restore, and an atomic clear around the queue', async () => {
+  it('wires save and restore around the queue', async () => {
     const { OVERLAY_SCRIPT } = await import('../src/overlay.js');
     expect(OVERLAY_SCRIPT).toContain('function saveStage');
     expect(OVERLAY_SCRIPT).toContain('function loadStage');
-    expect(OVERLAY_SCRIPT).toContain('function clearStage');
     // every queue mutation funnels through renderPending, so saving there covers all paths
     expect(OVERLAY_SCRIPT).toMatch(/function renderPending\(\)\{\s*saveStage\(\);/);
-    // regression (2026-08-27): the queue used to be spliced out and posted one item
-    // at a time, so a single failed request silently dropped every item queued
-    // behind it while the UI had already cleared them. The whole queue must now go
-    // out as ONE request, and state.queued must only be cleared - and clearStage()
-    // only run - AFTER that request confirms success; a failure must return before
-    // either, leaving every queued item intact to retry.
-    const sendBody = OVERLAY_SCRIPT.slice(OVERLAY_SCRIPT.indexOf('async function send(endAfter)'));
-    expect(sendBody.startsWith('async function send(endAfter)')).toBe(true);
-    const fetchIdx = sendBody.indexOf("fetch(base+'/feedback'");
-    const failReturnIdx = sendBody.indexOf('if(!ok){');
-    const clearIdx = sendBody.indexOf('state.queued=[]');
-    const stageClearIdx = sendBody.indexOf('clearStage()');
-    expect(fetchIdx).toBeGreaterThan(-1);
-    expect(failReturnIdx).toBeGreaterThan(fetchIdx);
-    expect(clearIdx).toBeGreaterThan(failReturnIdx);
-    expect(stageClearIdx).toBeGreaterThan(clearIdx);
-    expect(sendBody.indexOf('return false;')).toBeLessThan(clearIdx);
     expect(OVERLAY_SCRIPT).toContain("items:items, endSession: !!endAfter");
     expect(OVERLAY_SCRIPT).toContain('beforeunload');
     expect(new Function(OVERLAY_SCRIPT)).toBeTruthy(); // client script parses
@@ -1438,14 +1420,14 @@ describe('kaya setup hooks repairs stale entries instead of stacking them', () =
 // Load an artifact through a real review server in headless Chrome and return the
 // DOM once its scripts have run, so rendering and clicks are checked as a browser does them.
 const chrome = browserCommand();
-async function servedDom(content) {
+async function servedDom(content, windowSize = '800,600') {
   const { directory, file } = fixture(content);
   const server = new KayaReviewServer(file);
   activeServers.push(server);
   await server.start();
   return new Promise((resolveDom, rejectDom) => {
     const child = spawn(chrome, ['--headless=new', '--disable-gpu', '--no-first-run', '--no-sandbox', '--disable-extensions',
-      '--virtual-time-budget=8000', `--user-data-dir=${join(directory, 'profile')}`, '--dump-dom', server.address()],
+      '--virtual-time-budget=8000', `--window-size=${windowSize}`, `--user-data-dir=${join(directory, 'profile')}`, '--dump-dom', server.address()],
       { stdio: ['ignore', 'pipe', 'ignore'] });
     let dom = '';
     child.stdout.setEncoding('utf8');
@@ -2099,27 +2081,82 @@ describe('half an emoji never reaches a saved review', () => {
 });
 
 describe('state folder survives a restart (0.4.10)', () => {
-  it('defaults to the home folder and moves old temp state over once without overwriting newer state', () => {
+  // A home folder and temp folder of their own, with no KAYA_STATE_DIR.
+  async function machine() {
     const home = mkdtempSync(join(tmpdir(), 'kaya-home-'));
     const temp = mkdtempSync(join(tmpdir(), 'kaya-tmp-'));
     tempDirs.push(home, temp);
-    const legacy = join(temp, 'kaya-editor');
-    const target = join(home, '.kaya-editor');
-    mkdirSync(legacy, { recursive: true });
-    mkdirSync(target, { recursive: true });
-    writeFileSync(join(legacy, 'old.history.json'), '["from the temp folder"]');
-    writeFileSync(join(legacy, 'newer.session.json'), 'old copy');
-    writeFileSync(join(target, 'newer.session.json'), 'newer state');
-    const env = { ...process.env, HOME: home, TMPDIR: `${temp}/` };
-    delete env.KAYA_STATE_DIR;
-    const registry = new URL('../src/registry.js', import.meta.url).href;
-    const run = spawnSync(process.execPath, ['--input-type=module', '-e', `import { registryDirectory } from ${JSON.stringify(registry)}; console.log(registryDirectory())`], { env, encoding: 'utf8' });
-    expect(run.status).toBe(0);
-    expect(run.stdout.trim()).toBe(target);
-    expect(readFileSync(join(target, 'old.history.json'), 'utf8')).toBe('["from the temp folder"]');
-    expect(readFileSync(join(target, 'newer.session.json'), 'utf8')).toBe('newer state');
-    expect(existsSync(legacy)).toBe(false);
-  });
+    const old = join(temp, 'kaya-editor');
+    mkdirSync(old);
+    return { old, state: join(home, '.kaya-editor'), env: { HOME: home, TMPDIR: `${temp}/`, KAYA_STATE_DIR: '', KAYA_PORT: String(await freePort()) } };
+  }
+  const note = (text, extra = {}) => ({ id: 'n1', text, tag: 'comment', rawText: `[comment]\n${text}`, attachments: [], ...extra });
+
+  it('only a starting server moves old temp state, and an uncollected image note still opens', async () => {
+    const { old, state, env } = await machine();
+    const { file } = fixture();
+    const key = keyFor(file);
+    const image = join(old, `${key}.att-abc.png`);
+    writeFileSync(image, 'image bytes');
+    writeFileSync(join(old, `${key}.history.json`), JSON.stringify([{ role: 'you', id: 'n1', text: 'see image', status: 'sent' }]));
+    writeFileSync(join(old, `${key}.session.json`), JSON.stringify({ file, ended: false, queue: [note('see image', { attachments: [image], rawText: `[comment]\nsee image\nattached (open these): ${image}` })], seq: 1 }));
+
+    expect((await kaya(['list'], undefined, env)).code).toBe(0);
+    expect(existsSync(join(old, `${key}.session.json`))).toBe(true);
+
+    try {
+      expect((await kaya(['open', file, '--no-open'], undefined, env)).code).toBe(0);
+      const polled = await fetch(`http://127.0.0.1:${env.KAYA_PORT}/s/${urlKeyFor(file)}/__kaya/poll?format=json`);
+      const [item] = (await polled.json()).feedback;
+      const moved = join(state, `${key}.att-abc.png`);
+      expect(item.attachments).toEqual([moved]);
+      expect(item.rawText).toContain(moved);
+      expect(item.rawText).not.toContain(old);
+      expect(readFileSync(moved, 'utf8')).toBe('image bytes');
+      expect(readFileSync(image, 'utf8')).toBe('image bytes');   // a path already handed out keeps working
+      expect(statSync(state).mode & 0o777).toBe(0o700);
+    } finally { await kaya(['stop', '--all', '--force'], undefined, env); }
+  }, 30000);
+
+  it('a name clash keeps the newer state in use and deletes neither copy', async () => {
+    const { old, state, env } = await machine();
+    mkdirSync(state);
+    const { file: a } = fixture(), { file: b } = fixture();
+    const put = (directory, file, text, at) => {
+      const path = join(directory, `${keyFor(file)}.history.json`);
+      writeFileSync(path, JSON.stringify([{ role: 'you', id: 'n1', text }]));
+      utimesSync(path, at, at);
+      return path;
+    };
+    const homeA = put(state, a, 'newer at home', 2000), oldA = put(old, a, 'older in temp', 1000);
+    const homeB = put(state, b, 'older at home', 1000); put(old, b, 'newer in temp', 2000);
+    try {
+      expect((await kaya(['open', a, '--no-open'], undefined, env)).code).toBe(0);
+      expect(readFileSync(homeA, 'utf8')).toContain('newer at home');
+      expect(readFileSync(`${oldA}.replaced`, 'utf8')).toContain('older in temp');
+      expect(readFileSync(homeB, 'utf8')).toContain('newer in temp');
+      expect(readFileSync(`${homeB}.replaced`, 'utf8')).toContain('older at home');
+    } finally { await kaya(['stop', '--all', '--force'], undefined, env); }
+  }, 30000);
+
+  it('leaves a review alone while its older per-file server still runs, then brings it over', async () => {
+    const { old, state, env } = await machine();
+    const { file } = fixture(), { file: other } = fixture();
+    const server = new KayaReviewServer(file);
+    activeServers.push(server);
+    await server.start();
+    const history = join(old, `${keyFor(file)}.history.json`);
+    writeFileSync(history, JSON.stringify([{ role: 'you', id: 'n1', text: 'per-file note' }]));
+    writeFileSync(join(old, `${keyFor(file)}.json`), JSON.stringify({ file, port: server.port, host: '127.0.0.1', pid: 1 }));
+    try {
+      await kaya(['open', other, '--no-open'], undefined, env);
+      expect(existsSync(history)).toBe(true);
+      expect((await kaya(['open', file, '--no-open'], undefined, env)).stdout).toContain(server.address());
+      await server.close();
+      expect((await kaya(['open', file, '--no-open'], undefined, env)).stdout).toContain(urlKeyFor(file));
+      expect(readFileSync(join(state, `${keyFor(file)}.history.json`), 'utf8')).toContain('per-file note');
+    } finally { await kaya(['stop', '--all', '--force'], undefined, env); }
+  }, 30000);
 
   it('keeps a dated shared-server log in the state folder', async () => {
     expect(serverLogPath(new Date('2026-12-24T12:00:00Z'))).toBe(join(defaultTestState, 'server-2026-12-24.log'));
@@ -2174,7 +2211,7 @@ describe('one bad request never stops every review (fault 5)', () => {
 });
 
 describe('hidden background tabs keep their unsent count (fault 6)', () => {
-  it('a stale heartbeat no longer drops staged notes until sign-off or the long fallback', async () => {
+  it('a stale heartbeat no longer drops staged notes until sign-off or the three-minute fallback', async () => {
     const { file } = fixture();
     const server = new KayaReviewServer(file);
     activeServers.push(server);
@@ -2190,8 +2227,12 @@ describe('hidden background tabs keep their unsent count (fault 6)', () => {
     // page unload signs off and clears the count at once
     await fetch(`${server.address()}__kaya/state?client=hidden&leaving=1`);
     expect(server.stagedCount()).toBe(0);
-    // a tab that vanished without signing off expires only after the long fallback
-    server.staged.set('gone', { n: 3, at: Date.now() - 25 * 60 * 60 * 1000 });
+    // Chrome checks in once a minute from a hidden tab, so two minutes of
+    // silence still counts; a tab that vanished stops blocking the end after three
+    server.staged.set('gone', { n: 3, at: Date.now() - 2 * 60 * 1000 });
+    server.sweepClients();
+    expect(server.stagedCount()).toBe(3);
+    server.staged.set('gone', { n: 3, at: Date.now() - 3 * 60 * 1000 - 1000 });
     server.sweepClients();
     expect(server.stagedCount()).toBe(0);
   });
@@ -2218,10 +2259,7 @@ describe('notes are refused after the review ended (fault 7)', () => {
     expect(state.history).toEqual([]);
   });
 
-  it('Cmd+Enter in the page does not send after the review ended', async () => {
-    const { OVERLAY_SCRIPT } = await import('../src/overlay.js');
-    expect(OVERLAY_SCRIPT).toContain('if(state.ended) return false;');
-    if (!chrome) return;
+  it.skipIf(!chrome)('Cmd+Enter in the page does not send after the review ended', async () => {
     const dom = await servedDom(`<!doctype html><html><body><main style="padding:40px">Page</main>
 <script type="application/json" id="report"></script>
 <script>
@@ -2245,8 +2283,7 @@ describe('notes are refused after the review ended (fault 7)', () => {
 });
 
 describe('overlay keeps notes and reports failures (faults 2, 4, 10, 11)', () => {
-  it('holds back an artifact reload while a note box holds text', async () => {
-    if (!chrome) return;
+  it.skipIf(!chrome)('holds back an artifact reload while a note box holds text', async () => {
     const dom = await servedDom(`<!doctype html><html data-kaya-annotate="on"><body><div id="box" style="margin:60px;padding:30px;border:1px solid #333">Box</div>
 <script type="application/json" id="report"></script>
 <script>
@@ -2289,8 +2326,7 @@ describe('overlay keeps notes and reports failures (faults 2, 4, 10, 11)', () =>
     expect(report.popValue).toBe('half-typed note');
   }, 30000);
 
-  it('Escape does not discard text already typed in a note box', async () => {
-    if (!chrome) return;
+  it.skipIf(!chrome)('Escape does not discard text already typed in a note box', async () => {
     const dom = await servedDom(`<!doctype html><html data-kaya-annotate="on"><body><div id="box" style="margin:60px;padding:30px;border:1px solid #333">Box</div>
 <script type="application/json" id="report"></script>
 <script>
@@ -2315,8 +2351,7 @@ describe('overlay keeps notes and reports failures (faults 2, 4, 10, 11)', () =>
     expect(report.popValue).toBe('keep me on escape');
   }, 30000);
 
-  it('a failed Send shows a visible notice that the note is kept, and Retry sends it', async () => {
-    if (!chrome) return;
+  it.skipIf(!chrome)('a failed Send shows a visible notice that the note is kept, and Send again delivers it', async () => {
     const dom = await servedDom(`<!doctype html><html><body><main style="padding:40px">Page</main>
 <script type="application/json" id="report"></script>
 <script>
@@ -2335,15 +2370,14 @@ describe('overlay keeps notes and reports failures (faults 2, 4, 10, 11)', () =>
   const conn = document.querySelector('#kaya-convo [data-connnotice]');
   const visible = conn && getComputedStyle(conn).display !== 'none';
   const notice = visible ? conn.textContent : '';
-  const retry = document.querySelector('#kaya-convo [data-retry]');
   const queued = document.querySelectorAll('#kaya-convo .kaya-pitem').length;
   window.reproFail = false;
-  retry.click();
+  document.querySelector('#kaya-convo [data-send]').click();
   await wait(900);
   const after = conn && getComputedStyle(conn).display !== 'none' ? conn.textContent : '';
   const st = await (await orig('/__kaya/state')).json();
   document.getElementById('report').textContent = JSON.stringify({
-    notice, queued, retry: !!retry, afterVisible: !!after,
+    notice, queued, afterVisible: !!after,
     pendingAfter: document.querySelectorAll('#kaya-convo .kaya-pitem').length,
     history: (st.history || []).length
   });
@@ -2353,14 +2387,13 @@ describe('overlay keeps notes and reports failures (faults 2, 4, 10, 11)', () =>
     expect(report.notice).toContain('Not delivered');
     expect(report.notice).toContain('still kept here');
     expect(report.queued).toBe(1);
-    expect(report.retry).toBe(true);
+    expect(report.notice).toContain('Press Send (or Send & End) again');
     expect(report.afterVisible).toBe(false);
     expect(report.pendingAfter).toBe(0);
     expect(report.history).toBe(1);
   }, 30000);
 
-  it('a failed check-in shows a visible notice and clears when the server is reachable again', async () => {
-    if (!chrome) return;
+  it.skipIf(!chrome)('a failed check-in shows a visible notice and clears when the server is reachable again', async () => {
     const dom = await servedDom(`<!doctype html><html><body><main style="padding:40px">Page</main>
 <script type="application/json" id="report"></script>
 <script>
@@ -2380,15 +2413,14 @@ describe('overlay keeps notes and reports failures (faults 2, 4, 10, 11)', () =>
   const after = conn && getComputedStyle(conn).display !== 'none' ? conn.textContent : '';
   document.getElementById('report').textContent = JSON.stringify({ during, after });
 })();
-</script></body></html>`, 10000);
+</script></body></html>`);
     const report = JSON.parse((dom.match(/<script type="application\/json" id="report">([\s\S]*?)<\/script>/) || [])[1] || '{}');
     expect(report.during).toMatch(/Cannot reach the review server|could not be reached/);
     expect(report.during).toContain('still kept here');
     expect(report.after).toBe('');
   }, 30000);
 
-  it('shows an error on the page when an image over 5 MB is refused', async () => {
-    if (!chrome) return;
+  it.skipIf(!chrome)('shows an error on the page when an image over 5 MB is refused', async () => {
     const dom = await servedDom(`<!doctype html><html data-kaya-annotate="on"><body><div id="box" style="margin:60px;padding:30px;border:1px solid #333">Box</div>
 <script type="application/json" id="report"></script>
 <script>
@@ -2410,14 +2442,13 @@ describe('overlay keeps notes and reports failures (faults 2, 4, 10, 11)', () =>
     text: err ? err.textContent : ''
   });
 })();
-</script></body></html>`, 10000);
+</script></body></html>`);
     const report = JSON.parse((dom.match(/<script type="application\/json" id="report">([\s\S]*?)<\/script>/) || [])[1] || '{}');
     expect(report.shown).toBe(true);
     expect(report.text).toMatch(/larger than 5 MB/);
   }, 30000);
 
-  it('adds the dark default only to pages with no background of their own', async () => {
-    if (!chrome) return;
+  it.skipIf(!chrome)('adds the dark default only to pages with no background of their own', async () => {
     const page = (style) => `<!doctype html><html><head>${style ? `<style>${style}</style>` : ''}</head><body><main>Page</main>
 <script type="application/json" id="report"></script>
 <script>
@@ -2436,4 +2467,108 @@ window.addEventListener('load', () => setTimeout(() => {
     expect(plain.html).toBe('rgb(11, 11, 11)');
     expect(plain.body).toBe('rgb(15, 15, 15)');
   }, 40000);
+
+  const PAGE = (script) => `<!doctype html><html data-kaya-annotate="on"><body><div id="box" style="margin:60px;padding:30px;border:1px solid #333">Box</div>
+<script type="application/json" id="report"></script>
+<script>
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const $ = (sel) => document.querySelector(sel);
+const shown = (el) => getComputedStyle(el).display !== 'none' ? el.textContent : '';
+const report = (value) => { document.getElementById('report').textContent = JSON.stringify(value); };
+const openBox = async () => {
+  const r = box.getBoundingClientRect();
+  box.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: r.left + 4, clientY: r.top + 4 }));
+  await wait(100);
+};
+const drop = (el, sizes) => {
+  const ev = new Event('drop', { bubbles: true, cancelable: true });
+  const files = sizes.map((n) => new File([new Uint8Array(n)], 'x.png', { type: 'image/png' }));
+  Object.defineProperty(ev, 'dataTransfer', { value: { items: files.map((f) => ({ kind: 'file', getAsFile: () => f })) } });
+  el.dispatchEvent(ev);
+};
+const orig = window.fetch;
+(async () => { ${script} })();
+</script></body></html>`;
+  const reported = async (script, windowSize) => JSON.parse((await servedDom(PAGE(script), windowSize)).match(/id="report">([\s\S]*?)<\/script>/)[1] || '{}');
+  // The page sees the artifact change on disk when window.changed is set.
+  const SAVES = `
+  const run = Number(sessionStorage.getItem('run') || 0) + 1; sessionStorage.setItem('run', run);
+  window.fetch = async (input, init) => {
+    const res = await orig(input, init);
+    if (!String(input).includes('/state?client') || !res.ok) return res;
+    const d = await res.json(); d.fileMtime = window.changed ? 200 : 100;
+    return new Response(JSON.stringify(d), { status: 200 });
+  };
+  await wait(1500);
+  if (run > 1) return report({ run, pending: document.querySelectorAll('#kaya-convo .kaya-pitem').length });`;
+
+  it.skipIf(!chrome)('regression: sending a message does not reload away a half-typed note', async () => {
+    const r = await reported(`${SAVES}
+  await openBox();
+  $('#kaya-pop [data-pop-input]').value = 'half-typed';
+  window.changed = true;
+  await wait(1400);
+  $('#kaya-convo [data-input]').value = 'a message';
+  $('#kaya-convo [data-send]').click();
+  await wait(2000);
+  report({ run, text: $('#kaya-pop [data-pop-input]').value, sent: (await (await orig('/__kaya/state')).json()).history.length });`);
+    expect(r).toEqual({ run: 1, text: 'half-typed', sent: 1 });
+  }, 30000);
+
+  it.skipIf(!chrome)('regression: an image attached to a message holds the reload back, which then follows the send', async () => {
+    const r = await reported(`${SAVES}
+  drop($('#kaya-convo [data-input]'), [1000]);
+  await wait(300);
+  window.changed = true;
+  await wait(1500);
+  $('#kaya-convo [data-input]').value = 'with image';
+  $('#kaya-convo [data-send]').click();
+  await wait(2500);
+  report({ run, reloaded: false });`);
+    expect(r).toEqual({ run: 2, pending: 0 });
+    const sent = activeServers.at(-1).queue;
+    expect(sent).toHaveLength(1);
+    expect(sent[0].attachments).toHaveLength(1);
+  }, 30000);
+
+  it.skipIf(!chrome)('regression: a refused image stays reported after check-ins and after another image succeeds', async () => {
+    const r = await reported(`
+  await wait(600);
+  drop($('#kaya-convo [data-input]'), [6 * 1024 * 1024, 1000]);
+  await wait(3000);
+  report({ error: shown($('#kaya-convo [data-att-error]')), attached: $('#kaya-pop [data-pop-att]').textContent });`);
+    expect(r.error).toContain('larger than 5 MB');
+    expect(r.attached).toContain('1 image attached');
+  }, 30000);
+
+  it.skipIf(!chrome)('regression: with the panel folded, a failed send shows on the navbar and clears when the note is removed', async () => {
+    const r = await reported(`
+  await wait(600);
+  $('#kaya-convo [data-convo-hide]').click();
+  window.fetch = (input, init) => String(input).includes('/feedback') ? Promise.reject(new TypeError('down')) : orig(input, init);
+  await openBox();
+  const input = $('#kaya-pop [data-pop-input]');
+  input.value = 'a note';
+  input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true, cancelable: true }));
+  await wait(600);
+  const failed = shown($('[data-convo-show]'));
+  $('#kaya-convo .kaya-pi-x').click();
+  report({ failed, after: shown($('[data-convo-show]')) });`, '1400,900');
+    expect(r.failed).toContain('Not delivered');
+    expect(r.after).toBe('Conversation');
+  }, 30000);
+
+  it.skipIf(!chrome)('regression: a send refused because the review ended says so, not that the server is unreachable', async () => {
+    const r = await reported(`
+  await wait(600);
+  window.fetch = (input, init) => String(input).includes('/state?client') ? new Promise(() => {}) : orig(input, init);
+  await orig('/__kaya/end?by=agent', { method: 'POST' });
+  $('#kaya-convo [data-input]').value = 'too late';
+  $('#kaya-convo [data-send]').click();
+  await wait(600);
+  report({ notice: shown($('#kaya-convo [data-connnotice]')), kept: document.querySelectorAll('#kaya-convo .kaya-pitem').length });`);
+    expect(r.notice).toContain('this review had ended');
+    expect(r.notice).not.toContain('reached');
+    expect(r.kept).toBe(1);
+  }, 30000);
 });

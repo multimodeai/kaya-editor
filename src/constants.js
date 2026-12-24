@@ -126,10 +126,10 @@ html.kaya-annotate { cursor:crosshair; }
 #kaya-convo .kaya-otherbanner.kaya-show { display:flex; }
 #kaya-convo .kaya-sendhint { display:none; margin-top:10px; padding:9px 12px; border:1px solid rgba(224,176,98,.4); border-radius:9px; background:rgba(224,176,98,.1); color:#e0b062; font-size:12px; line-height:1.45; }
 #kaya-convo .kaya-sendhint.kaya-show { display:block; }
-#kaya-convo .kaya-connbar { display:none; align-items:center; justify-content:space-between; gap:10px; margin:0 14px 10px; padding:9px 12px; border:1px solid rgba(224,138,122,.5); border-radius:9px; background:rgba(224,138,122,.12); color:#f0a799; font-size:12px; line-height:1.4; }
-#kaya-convo .kaya-connbar.kaya-show { display:flex; }
-#kaya-convo .kaya-connretry { border:0; padding:5px 10px; border-radius:7px; background:#c75b3f; color:#fff; font-size:11.5px; font-weight:700; cursor:pointer; white-space:nowrap; }
-#kaya-convo .kaya-connretry:hover { background:#b34e35; }
+#kaya-convo .kaya-connbar { display:none; margin:0 14px 10px; padding:9px 12px; border:1px solid rgba(224,138,122,.5); border-radius:9px; background:rgba(224,138,122,.12); color:#f0a799; font-size:12px; line-height:1.4; }
+#kaya-convo .kaya-connbar.kaya-show { display:block; }
+#kaya-convo .kaya-atterror { display:none; margin-top:8px; font-size:12px; line-height:1.4; color:#f0a799; }
+#kaya-convo .kaya-atterror.kaya-show { display:block; }
 #kaya-convo.kaya-collapsed { display:none; }
 #kaya-convo .kaya-hidebtn { display:inline-flex; align-items:center; justify-content:center; width:26px; height:26px; margin-right:-6px; border:0; border-radius:7px; background:transparent; color:var(--muted); font-size:17px; line-height:1; cursor:pointer; }
 #kaya-convo .kaya-hidebtn:hover { background:rgba(255,255,255,.06); color:var(--ink); }

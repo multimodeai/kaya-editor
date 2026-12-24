@@ -85,8 +85,8 @@ rewritten, so tooling that parses your raw Markdown keeps working.
 One server on a fixed port (41731, or `KAYA_PORT`) hosts every review at
 `/s/<key>/`. Review state, conversations and attachments are kept in
 `~/.kaya-editor` (`KAYA_STATE_DIR` overrides it), so they survive reboots and
-temp-folder cleanup. State left in the old temp folder is moved over on first
-run without overwriting newer state. The URL survives restarts and upgrades, so
+temp-folder cleanup. State left in the old temp folder is moved over when
+the new server starts, without overwriting newer state. The URL survives restarts and upgrades, so
 links stay valid and an open tab simply reconnects. The server replaces itself
 with newer code the next time `kaya open` or `kaya poll` runs, and stops itself
 after 30 idle minutes; an open tab keeps it running. Its output goes to a dated
