@@ -56,7 +56,8 @@ rewritten, so tooling that parses your raw Markdown keeps working.
 ## In the browser
 
 - **Annotate**: toggle it on, click an element or select text, write a note. Notes
-  queue up; send them as one batch. Paste or drop an image onto a note to attach it.
+  queue up; send them as one batch. Paste or drop an image onto a note to attach it
+  (up to 5 MB each, 10 per note); an image that cannot be attached says why.
   Click a queued note, or the element it is on, to edit it before sending. A click on
   a link annotates it (Cmd/Ctrl-click follows it); buttons, fields, tabs and toggles
   keep working. An artifact can start in annotate mode with
@@ -83,10 +84,14 @@ rewritten, so tooling that parses your raw Markdown keeps working.
 ### A review's URL never changes
 
 One server on a fixed port (41731, or `KAYA_PORT`) hosts every review at
-`/s/<key>/`. The URL survives restarts and upgrades, so links stay valid and an
-open tab simply reconnects. The server replaces itself with newer code the next
-time `kaya open` or `kaya poll` runs, and stops itself after 30 idle minutes; an
-open tab keeps it running.
+`/s/<key>/`. Review state, conversations and attachments are kept in
+`~/.kaya-editor` (`KAYA_STATE_DIR` overrides it), so they survive reboots and
+temp-folder cleanup. State left in the old temp folder is moved over when the new
+server starts, without overwriting newer state. The URL survives restarts and
+upgrades, so links stay valid and an open tab simply reconnects. The server replaces
+itself with newer code the next time `kaya open` or `kaya poll` runs, and stops itself
+after 30 idle minutes; an open tab keeps it running. Its output goes to a dated
+`server-YYYY-MM-DD.log` in the state folder.
 
 ### A background listener survives a closed tab
 
@@ -108,9 +113,10 @@ kaya poll plan.html --keep-waiting --agent-reply "Plan is up"   # in a backgroun
 Queued notes are staged in browser storage and restored automatically, so a
 reload, a crash, a server restart or an upgrade does not destroy work you have
 typed. Notes that arrived but had not reached the agent yet are kept on disk.
-Staging is cleared only after a send succeeds, and `kaya stop` and `kaya end`
-refuse while you still have notes you have not sent, or sent notes the agent
-has not collected yet.
+Staging is cleared only after a send succeeds; if one fails, the page says why and
+keeps the notes. `kaya stop` and `kaya end` refuse while you still have notes you
+have not sent, or sent notes the agent has not collected yet. An ended review
+accepts no more notes until it is reopened.
 
 ### Every note gets an answer
 

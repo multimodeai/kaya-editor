@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { closeSync, existsSync, openSync } from 'node:fs';
 import { dirname, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
@@ -7,8 +7,8 @@ import {
 } from 'axi-sdk-js';
 import { DEFAULT_PORT } from './constants.js';
 import { exportHtml } from './export.js';
-import { KayaDaemon, isReviewableFile, startKayaServer } from './server.js';
-import { listRegistries, readDaemon, readRegistry, registryDirectory, urlKeyFor } from './registry.js';
+import { KayaDaemon, isReviewableFile, recordHealth, startKayaServer } from './server.js';
+import { daemonRecords, listRegistries, readRegistry, registryDirectory, serverLogPath, urlKeyFor } from './registry.js';
 import { VERSION } from './version.js';
 
 const cliFile = fileURLToPath(import.meta.url);
@@ -119,25 +119,20 @@ function servesFile(health, file) { return Boolean(health && !health.daemon && h
 async function legacyOrigin(file) {
   const registry = readRegistry(file);
   if (!registry?.port) return null;
-  const origin = `http://${registry.host || '127.0.0.1'}:${registry.port}`;
-  try { return servesFile(await getJson(`${origin}/__kaya/health`), file) ? origin : null; } catch (_error) { return null; }
+  return servesFile(await recordHealth(registry), file) ? recordOrigin(registry) : null;
 }
 
-function daemonOrigin(record = readDaemon()) {
-  return record ? `http://${record.host || '127.0.0.1'}:${record.port}` : null;
-}
+function recordOrigin(record) { return `http://${record.host || '127.0.0.1'}:${record.port}`; }
 
 // The same for the shared server: the process answering must be the one the
 // record names, or a stale record would lead kaya to use, or replace, a shared
 // server that keeps its reviews somewhere else.
 async function liveDaemon() {
-  const record = readDaemon();
-  const origin = daemonOrigin(record);
-  if (!origin) return null;
-  try {
-    const health = await getJson(`${origin}/__kaya/health`);
-    return health.daemon && health.pid === record.pid ? { origin, health } : null;
-  } catch (_error) { return null; }
+  for (const record of daemonRecords()) {
+    const health = await recordHealth(record);
+    if (health?.daemon && health.pid === record.pid) return { origin: recordOrigin(record), health };
+  }
+  return null;
 }
 
 async function waitFor(check, ms = 6000) {
@@ -165,15 +160,21 @@ async function ensureDaemon() {
   // worktree. The state directory goes in absolute, since the child resolves
   // a relative KAYA_STATE_DIR against its own, new, working directory.
   const state = registryDirectory();
-  const child = spawn(process.execPath, [cliFile, '--daemon'], { detached: true, stdio: 'ignore', cwd: state, env: { ...process.env, KAYA_STATE_DIR: state } });
+  // Keep the server's output in a dated log in the state folder instead of
+  // discarding it: when it crashes or refuses a request there is a trace.
+  let log = 'ignore';
+  try { log = openSync(serverLogPath(), 'a'); } catch (_error) { /* no log file: still start the server */ }
+  const child = spawn(process.execPath, [cliFile, '--daemon'], { detached: true, stdio: ['ignore', log, log], cwd: state, env: { ...process.env, KAYA_STATE_DIR: state } });
+  if (typeof log === 'number') { try { closeSync(log); } catch (_error) { /* already closed */ } }
   child.unref();
-  const up = await waitFor(async () => Boolean(await liveDaemon()));
+  let up = null;
+  await waitFor(async () => { up = await liveDaemon(); return up; });
   if (!up) {
     throw new AxiError('the shared Kaya server did not start', 'SERVER_ERROR', [
       `Another program may hold port ${process.env.KAYA_PORT || 41731}; set KAYA_PORT to a free port and retry`,
     ]);
   }
-  return daemonOrigin();
+  return up.origin;
 }
 
 // Where this review's API lives, without starting anything.
@@ -398,9 +399,9 @@ async function poll(args) {
 
 async function reconnect(target) {
   if (await legacyOrigin(target)) return true;
-  try { await ensureDaemon(); } catch (_error) { return false; }
+  let origin;
+  try { origin = await ensureDaemon(); } catch (_error) { return false; }
   // Still unknown after a restart means it was stopped, not just interrupted.
-  const origin = daemonOrigin();
   try { const r = await fetch(`${origin}/s/${urlKeyFor(target)}/__kaya/health`, { signal: AbortSignal.timeout(PROBE_MS) }); return r.ok; }
   catch (_error) { return false; }
 }
@@ -661,7 +662,8 @@ diagrams (flows, architecture, state, concepts):
 
 environment:
   KAYA_PORT                 Port of the shared review server (default ${DEFAULT_PORT})
-  KAYA_STATE_DIR            Where reviews, conversations and attachments are kept
+  KAYA_STATE_DIR            Where reviews, conversations, attachments and server logs are
+                            kept (default ~/.kaya-editor)
   KAYA_IDLE_TIMEOUT_MS      Idle time before the server stops itself (default 30 minutes)
   KAYA_DISCONNECT_GRACE_MS  How long a closed review tab may come back before a poll
                             reports it disconnected (default 15000). A poll with

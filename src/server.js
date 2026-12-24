@@ -5,7 +5,8 @@ import { injectOverlay, injectBaseTheme, injectTitle } from './overlay.js';
 import { injectFavicon } from './favicon.js';
 import {
   removeRegistry, writeRegistry, readHistory, writeHistory, listRegistries, writeSnapshot, writeAttachment, pruneScratch,
-  urlKeyFor, readSessionState, writeSessionState, removeSessionState, listSessionStates, writeDaemon, removeDaemon,
+  keyFor, urlKeyFor, readSessionState, writeSessionState, removeSessionState, listSessionStates, writeDaemon, removeDaemon,
+  daemonRecords, moveOldState, oldStateKeys,
 } from './registry.js';
 import { DEFAULT_PORT } from './constants.js';
 import { VERSION } from './version.js';
@@ -22,6 +23,12 @@ const MIME_TYPES = {
 };
 
 const CLIENT_STALE_MS = 6000;
+// A hidden browser tab may only run its heartbeat once a minute, so an open tab
+// that has typed but not sent notes must keep counting as holding them well past
+// CLIENT_STALE_MS. Its staged count is cleared at once on page unload, and only
+// forgotten by this fallback if a tab disappears without signing off. Kept short:
+// a tab restored after a crash reports its notes again under a new client id.
+const STAGED_STALE_MS = 3 * 60 * 1000;
 // A reload drops the heartbeat for about a second, so the disconnect signal has
 // to wait longer than that before calling a tab gone.
 // KAYA_DISCONNECT_GRACE_MS lengthens it for slow machines or flaky connections.
@@ -41,6 +48,27 @@ const ATTACHMENT_TYPES = {
 function json(response, status, value) {
   response.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
   response.end(JSON.stringify(value));
+}
+
+function logServerError(error, request) {
+  const where = request ? `${request.method || '?'} ${request.url || '/'}` : 'request';
+  console.error(`${new Date().toISOString()} [kaya] ${where} failed: ${error && error.stack ? error.stack : error}`);
+}
+
+// One failed request must never take the server down for every other review.
+// Route handlers are async; an uncaught throw rejected their promise and ended
+// the process. This catches both sync and async failures, logs them, and answers
+// with a clear error unless the response was already started.
+function guarded(handler) {
+  return (request, response) => {
+    Promise.resolve()
+      .then(() => handler(request, response))
+      .catch((error) => {
+        logServerError(error, request);
+        if (response.headersSent) { try { response.end(); } catch (_error) { /* already closed */ } return; }
+        try { json(response, 500, { error: 'internal server error' }); } catch (_error) { /* connection gone */ }
+      });
+  };
 }
 
 function body(request) {
@@ -145,6 +173,15 @@ function legacyPollText(d) {
   return `${feedback}${feedback ? '\n\n' : ''}session_ended: ${d.ended ? 'true' : 'false'}\n${heldLine}${snapshotLine}${disconnectedLines}${nextStepLine}`;
 }
 
+// What the server a record names answers, or null when nothing does. Whoever
+// answers may not be the server the record meant: callers check that.
+export async function recordHealth(record) {
+  try {
+    const response = await fetch(`http://${record.host || '127.0.0.1'}:${record.port}/__kaya/health`, { signal: AbortSignal.timeout(800) });
+    return response.ok ? await response.json() : null;
+  } catch (_error) { return null; }
+}
+
 // One review: its queue, conversation, presence and routes, independent of how
 // it is served. A single-file server mounts it at /, the shared server at
 // /s/<key>/.
@@ -235,7 +272,7 @@ export class ReviewSession {
   sweepClients() {
     const now = Date.now();
     for (const [id, t] of this.clients) if (now - t > CLIENT_STALE_MS) this.clients.delete(id);
-    for (const id of this.staged.keys()) if (!this.clients.has(id)) this.staged.delete(id);
+    for (const [id, v] of this.staged) if (now - (v?.at || 0) > STAGED_STALE_MS) this.staged.delete(id);
     if (this.clients.size) { this.disconnected = false; return; }
     if (!this.browserSeen || this.ended) return;
     if (now - this.lastClientAt < DISCONNECT_GRACE_MS) return;  // a reload is not a disconnect
@@ -325,7 +362,7 @@ export class ReviewSession {
       superseded: Boolean(result.superseded),
       restarting: Boolean(result.restarting),
       unaccounted: [...this.outstanding].filter((id) => !feedback.some((f) => f.id === id)),
-      held: this.clients.size > 0 ? this.stagedCount() : 0,
+      held: this.stagedCount(),
       snapshot,
       feedback,
     };
@@ -442,17 +479,31 @@ export class ReviewSession {
       return response.end(mermaidRuntime());
     }
     if (url.pathname === '/__kaya/export') {
-      const raw = readFileSync(this.file, 'utf8');
-      const isMd = /\.(md|markdown)$/i.test(this.file);
-      const source = isMd ? markdownDocument(raw, basename(this.file)) : raw;
-      const html = await inlineAssets(source, this.file);
-      const name = basename(this.file).replace(/\.(md|markdown|html?)$/i, '') + '.offline.html';
-      response.writeHead(200, {
-        'content-type': 'text/html; charset=utf-8',
-        'content-disposition': `attachment; filename="${name}"`,
-        'cache-control': 'no-store',
-      });
-      return response.end(html);
+      let raw;
+      try {
+        raw = readFileSync(this.file, 'utf8');
+      } catch (error) {
+        const missing = error && error.code === 'ENOENT';
+        return json(response, missing ? 404 : 500, {
+          error: missing
+            ? `the artifact file could not be read; it may have moved or been deleted: ${basename(this.file)}`
+            : `the artifact file could not be read: ${error instanceof Error ? error.message : 'unknown error'}`,
+        });
+      }
+      try {
+        const isMd = /\.(md|markdown)$/i.test(this.file);
+        const source = isMd ? markdownDocument(raw, basename(this.file)) : raw;
+        const html = await inlineAssets(source, this.file);
+        const name = basename(this.file).replace(/\.(md|markdown|html?)$/i, '') + '.offline.html';
+        response.writeHead(200, {
+          'content-type': 'text/html; charset=utf-8',
+          'content-disposition': `attachment; filename="${name}"`,
+          'cache-control': 'no-store',
+        });
+        return response.end(html);
+      } catch (error) {
+        return json(response, 500, { error: `export failed: ${error instanceof Error ? error.message : 'unknown error'}` });
+      }
     }
     if (url.pathname === '/__kaya/state' && request.method === 'GET') {
       const now = Date.now();
@@ -469,12 +520,14 @@ export class ReviewSession {
         const n = Number(url.searchParams.get('staged'));
         this.staged.set(cid, { n: Number.isFinite(n) && n > 0 ? n : 0, at: now });
       }
-      // A tab that is closing or reloading signs off at once. Otherwise it lingers
-      // for CLIENT_STALE_MS as "another tab", still holding the notes it carried,
-      // which a reload has just restored under a new client id. The disconnect
-      // grace still runs from lastClientAt, set above, so a reload stays a reload.
-      if (cid && url.searchParams.get('leaving')) this.clients.delete(cid);
-      for (const id of this.staged.keys()) if (!this.clients.has(id)) this.staged.delete(id);
+      // A tab that is closing or reloading signs off at once, taking its unsent
+      // count with it. Otherwise it lingers for CLIENT_STALE_MS as "another tab",
+      // still holding the notes it carried, which a reload has just restored under
+      // a new client id. The disconnect grace still runs from lastClientAt, set
+      // above, so a reload stays a reload. A hidden tab's unsent count outlives
+      // CLIENT_STALE_MS until it signs off or STAGED_STALE_MS passes.
+      if (cid && url.searchParams.get('leaving')) { this.clients.delete(cid); this.staged.delete(cid); }
+      for (const [id, v] of this.staged) if (now - (v?.at || 0) > STAGED_STALE_MS) this.staged.delete(id);
       for (const [id, t] of this.clients) if (now - t > CLIENT_STALE_MS) this.clients.delete(id);
       if (!this.primary || !this.clients.has(this.primary)) this.primary = this.clients.keys().next().value || null;
       // Unsent notes held by the reviewer's OTHER tabs. They are only ever sent
@@ -553,6 +606,10 @@ export class ReviewSession {
     if (url.pathname === '/__kaya/feedback' && request.method === 'POST') {
       try {
         const data = JSON.parse(await body(request));
+        // An ended review has no agent left listening, so a note sent after the
+        // end would sit unread forever. Refuse it on the server too, not only in
+        // the page's Send button.
+        if (this.ended) return json(response, 409, { error: 'this review has ended; notes are not accepted' });
         const rawItems = Array.isArray(data?.items) ? data.items : [];
         const endSession = Boolean(data?.endSession);
         if (!rawItems.length && !endSession) return json(response, 400, { error: 'items is required' });
@@ -648,11 +705,11 @@ export class KayaReviewServer extends ReviewSession {
   start() {
     if (this.server) return Promise.resolve(this);
     if (!existsSync(this.file) || !statSync(this.file).isFile()) throw new Error(`artifact not found: ${this.file}`);
-    this.server = createServer((request, response) => {
+    this.server = createServer(guarded((request, response) => {
       const path = String(request.url || '/').split('?')[0];
       if (rejectForeignRequest(request, response, path.startsWith('/__kaya/') || request.method !== 'GET')) return;
-      this.handle(request, response);
-    });
+      return this.handle(request, response);
+    }));
     return new Promise((resolveStart, rejectStart) => {
       this.server.once('error', rejectStart);
       this.server.listen(this.port, this.host, () => {
@@ -695,22 +752,46 @@ export class KayaDaemon {
   url(file) { return `${this.address()}s/${urlKeyFor(file)}/`; }
 
   start() {
-    // Reviews survive a restart: reload every one that was open.
-    for (const entry of listSessionStates()) {
-      if (isReviewableFile(entry.file)) this.known.set(urlKeyFor(entry.file), entry.file);
-    }
-    this.server = createServer((request, response) => this.handle(request, response));
+    let ready;
+    const loaded = new Promise((resolveLoaded) => { ready = resolveLoaded; });
+    this.server = createServer(guarded(async (request, response) => { await loaded; return this.handle(request, response); }));
     return new Promise((resolveStart, rejectStart) => {
       this.server.once('error', rejectStart);
-      this.server.listen(this.port, this.host, () => {
+      this.server.listen(this.port, this.host, async () => {
         this.server.off('error', rejectStart);
         this.port = this.server.address().port;
+        // Holding the port means the server this one replaces has stopped, and
+        // that no other new server is moving the same files.
+        await this.moveOldReviews();
+        // Reviews survive a restart: reload every one that was open.
+        for (const entry of listSessionStates()) {
+          if (isReviewableFile(entry.file)) this.known.set(urlKeyFor(entry.file), entry.file);
+        }
+        ready();
+        console.log(`${new Date().toISOString()} [kaya] shared server ${VERSION} listening on ${this.address()}`);
         writeDaemon({ port: this.port, host: this.host, pid: process.pid, version: VERSION });
         this.idleTimer = setInterval(() => this.checkIdle(), Math.min(60000, Math.max(1000, this.idleMs / 4)));
         if (this.idleTimer.unref) this.idleTimer.unref();
         resolveStart(this);
       });
     });
+  }
+
+  // Bring over state an older kaya left in the temp folder, except for reviews a
+  // server from that kaya is still running and writing there.
+  async moveOldReviews() {
+    const keys = oldStateKeys();
+    if (!keys.length) return;
+    const others = await Promise.all(daemonRecords().filter((r) => r.port !== this.port).map(async (r) => {
+      const health = await recordHealth(r);
+      return health?.daemon && health.pid === r.pid;
+    }));
+    if (others.some(Boolean)) return;
+    const running = await Promise.all(listRegistries().filter((r) => r.file && r.port && r.port !== this.port).map(async (r) => {
+      const health = await recordHealth(r);
+      return health && !health.daemon && health.file === r.file ? keyFor(r.file) : null;
+    }));
+    for (const key of keys) if (!running.includes(key)) moveOldState(key);
   }
 
   session(urlKey) {
@@ -734,8 +815,10 @@ export class KayaDaemon {
     const urlKey = urlKeyFor(target);
     const created = !this.known.has(urlKey);
     if (created) {
+      // A per-file server from an older kaya may have stopped since this one started.
+      moveOldState(keyFor(target));
       this.known.set(urlKey, target);
-      writeSessionState(target, { ended: false, endedBy: null, queue: [] });
+      if (!readSessionState(target)) writeSessionState(target, { ended: false, endedBy: null, queue: [] });
     }
     const session = this.session(urlKey);
     return { url: this.url(target), created, ...session.describe() };
