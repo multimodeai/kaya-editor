@@ -1,15 +1,20 @@
-import { afterEach, describe, expect, it } from 'vitest';
-import { spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { afterAll, afterEach, describe, expect, it } from 'vitest';
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { exportHtml, inlineAssets } from '../src/export.js';
-import { historyPath, urlKeyFor } from '../src/registry.js';
+import { historyPath, serverLogPath, urlKeyFor } from '../src/registry.js';
 import { KayaReviewServer } from '../src/server.js';
 import { browserCommand } from '../src/mermaid.js';
 
 const activeServers = [];
 const tempDirs = [];
+// Keep every test that does not name its own state folder away from the real
+// home folder, now that it is Kaya's default.
+const defaultTestState = mkdtempSync(join(tmpdir(), 'kaya-test-state-'));
+process.env.KAYA_STATE_DIR = defaultTestState;
+afterAll(() => rmSync(defaultTestState, { recursive: true, force: true }));
 
 afterEach(async () => {
   await Promise.all(activeServers.splice(0).map((server) => server.close()));
@@ -953,7 +958,7 @@ describe('one shared server on a fixed port', () => {
   }
   const stateDirs = [];
   function freshState() { const d = mkdtempSync(join(tmpdir(), 'kaya-state-')); stateDirs.push(d); return d; }
-  afterEach(() => { delete process.env.KAYA_STATE_DIR; stateDirs.splice(0).forEach((d) => rmSync(d, { recursive: true, force: true })); });
+  afterEach(() => { process.env.KAYA_STATE_DIR = defaultTestState; stateDirs.splice(0).forEach((d) => rmSync(d, { recursive: true, force: true })); });
 
   it('serves several reviews on one port, each at its own path with its own assets and API', async () => {
     const daemon = await daemonIn(freshState());
@@ -1197,7 +1202,7 @@ describe('the server only serves what it should, to whom it should', () => {
     await daemon.start();
     return daemon;
   }
-  afterEach(() => { delete process.env.KAYA_STATE_DIR; });
+  afterEach(() => { process.env.KAYA_STATE_DIR = defaultTestState; });
 
   it('regression: a symlink inside the artifact folder cannot serve a file outside it', async () => {
     const { directory, file } = fixture();
@@ -1805,7 +1810,7 @@ describe('the shared server runs from the state directory', () => {
 describe('discovery checks who answers, not just the recorded address', () => {
   const states = [];
   function freshState() { const d = mkdtempSync(join(tmpdir(), 'kaya-state-')); states.push(d); return d; }
-  afterEach(() => { delete process.env.KAYA_STATE_DIR; states.splice(0).forEach((d) => rmSync(d, { recursive: true, force: true })); });
+  afterEach(() => { process.env.KAYA_STATE_DIR = defaultTestState; states.splice(0).forEach((d) => rmSync(d, { recursive: true, force: true })); });
 
   it('regression: a leftover per-file record never hands out, or stops, another review\'s server', async () => {
     // A per-file server that died left its record; another review's server later
@@ -1864,7 +1869,7 @@ describe('discovery checks who answers, not just the recorded address', () => {
 
 describe('kaya end never silently drops notes', () => {
   const states = [];
-  afterEach(() => { delete process.env.KAYA_STATE_DIR; states.splice(0).forEach((d) => rmSync(d, { recursive: true, force: true })); });
+  afterEach(() => { process.env.KAYA_STATE_DIR = defaultTestState; states.splice(0).forEach((d) => rmSync(d, { recursive: true, force: true })); });
 
   // A real shared server in this process, and the real CLI pointed at it.
   async function liveReview() {
@@ -2066,7 +2071,7 @@ describe('half an emoji never reaches a saved review', () => {
       expect(history[0].statusNote).toBe('fixed AAA\ufffd');
       expect(history[1].text).toContain('done AAA\ufffd');
       for (const entry of history) for (const value of Object.values(entry)) if (typeof value === 'string') expect(value.isWellFormed()).toBe(true);
-    } finally { delete process.env.KAYA_STATE_DIR; }
+    } finally { process.env.KAYA_STATE_DIR = defaultTestState; }
   });
 
   it('a history saved with half an emoji by an older Kaya is read back whole and saved clean', async () => {
@@ -2089,6 +2094,346 @@ describe('half an emoji never reaches a saved review', () => {
         body: JSON.stringify({ items: [{ text: 'new note' }] }),
       });
       expect(readFileSync(path, 'utf8')).not.toMatch(/\\ud[89ab][0-9a-f]{2}/i);
-    } finally { delete process.env.KAYA_STATE_DIR; }
+    } finally { process.env.KAYA_STATE_DIR = defaultTestState; }
   });
+});
+
+describe('state folder survives a restart (0.4.10)', () => {
+  it('defaults to the home folder and moves old temp state over once without overwriting newer state', () => {
+    const home = mkdtempSync(join(tmpdir(), 'kaya-home-'));
+    const temp = mkdtempSync(join(tmpdir(), 'kaya-tmp-'));
+    tempDirs.push(home, temp);
+    const legacy = join(temp, 'kaya-editor');
+    const target = join(home, '.kaya-editor');
+    mkdirSync(legacy, { recursive: true });
+    mkdirSync(target, { recursive: true });
+    writeFileSync(join(legacy, 'old.history.json'), '["from the temp folder"]');
+    writeFileSync(join(legacy, 'newer.session.json'), 'old copy');
+    writeFileSync(join(target, 'newer.session.json'), 'newer state');
+    const env = { ...process.env, HOME: home, TMPDIR: `${temp}/` };
+    delete env.KAYA_STATE_DIR;
+    const registry = new URL('../src/registry.js', import.meta.url).href;
+    const run = spawnSync(process.execPath, ['--input-type=module', '-e', `import { registryDirectory } from ${JSON.stringify(registry)}; console.log(registryDirectory())`], { env, encoding: 'utf8' });
+    expect(run.status).toBe(0);
+    expect(run.stdout.trim()).toBe(target);
+    expect(readFileSync(join(target, 'old.history.json'), 'utf8')).toBe('["from the temp folder"]');
+    expect(readFileSync(join(target, 'newer.session.json'), 'utf8')).toBe('newer state');
+    expect(existsSync(legacy)).toBe(false);
+  });
+
+  it('keeps a dated shared-server log in the state folder', async () => {
+    expect(serverLogPath(new Date('2026-12-24T12:00:00Z'))).toBe(join(defaultTestState, 'server-2026-12-24.log'));
+    const state = mkdtempSync(join(tmpdir(), 'kaya-log-state-'));
+    tempDirs.push(state);
+    const { file } = fixture();
+    const env = { KAYA_STATE_DIR: state, KAYA_PORT: String(await freePort()) };
+    const opened = await kaya(['open', file, '--no-open'], undefined, env);
+    try {
+      expect(opened.code).toBe(0);
+      const logs = readdirSync(state).filter((name) => /^server-\d{4}-\d{2}-\d{2}\.log$/.test(name));
+      expect(logs).toHaveLength(1);
+      expect(readFileSync(join(state, logs[0]), 'utf8')).toContain('shared server');
+    } finally { await kaya(['stop', '--all'], undefined, env); }
+  }, 20000);
+});
+
+describe('one bad request never stops every review (fault 5)', () => {
+  it('export of a moved file answers a clear error and the server keeps serving', async () => {
+    const { directory, file } = fixture();
+    const server = new KayaReviewServer(file);
+    activeServers.push(server);
+    await server.start();
+    renameSync(file, join(directory, 'moved.html'));
+    const exported = await fetch(`${server.address()}__kaya/export`);
+    expect(exported.status).toBe(404);
+    expect((await exported.json()).error).toContain('artifact file could not be read');
+    expect((await fetch(`${server.address()}__kaya/health`)).status).toBe(200);
+  });
+
+  it('a route that throws is answered with a 500 JSON error, not a crash', async () => {
+    const { file } = fixture();
+    const server = new KayaReviewServer(file);
+    activeServers.push(server);
+    await server.start();
+    const original = server.handle;
+    server.handle = async () => { throw new Error('boom on purpose'); };
+    const previous = console.error;
+    let logged = '';
+    console.error = (...args) => { logged += args.join(' '); };
+    try {
+      const response = await fetch(server.address());
+      expect(response.status).toBe(500);
+      expect((await response.json()).error).toBe('internal server error');
+    } finally {
+      console.error = previous;
+      server.handle = original;
+    }
+    expect(logged).toContain('boom on purpose');
+    expect((await fetch(server.address())).status).toBe(200);
+  });
+});
+
+describe('hidden background tabs keep their unsent count (fault 6)', () => {
+  it('a stale heartbeat no longer drops staged notes until sign-off or the long fallback', async () => {
+    const { file } = fixture();
+    const server = new KayaReviewServer(file);
+    activeServers.push(server);
+    await server.start();
+    await fetch(`${server.address()}__kaya/state?client=hidden&staged=2`);
+    server.clients.set('hidden', Date.now() - 7000);
+    server.sweepClients();
+    expect(server.stagedCount()).toBe(2);
+    expect((await (await fetch(`${server.address()}__kaya/health`)).json()).staged).toBe(2);
+    // another tab's check-in does not drop the hidden tab's count either
+    await fetch(`${server.address()}__kaya/state?client=other&staged=0`);
+    expect(server.stagedCount()).toBe(2);
+    // page unload signs off and clears the count at once
+    await fetch(`${server.address()}__kaya/state?client=hidden&leaving=1`);
+    expect(server.stagedCount()).toBe(0);
+    // a tab that vanished without signing off expires only after the long fallback
+    server.staged.set('gone', { n: 3, at: Date.now() - 25 * 60 * 60 * 1000 });
+    server.sweepClients();
+    expect(server.stagedCount()).toBe(0);
+  });
+});
+
+describe('notes are refused after the review ended (fault 7)', () => {
+  it('the server refuses feedback on an ended review, including the Send & End shape', async () => {
+    const { file } = fixture();
+    const server = new KayaReviewServer(file);
+    activeServers.push(server);
+    await server.start();
+    await fetch(`${server.address()}__kaya/end`, { method: 'POST' });
+    for (const payload of [
+      { items: [{ text: 'after the end' }] },
+      { items: [{ text: 'after the end again' }], endSession: true },
+    ]) {
+      const refused = await fetch(`${server.address()}__kaya/feedback`, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload),
+      });
+      expect(refused.status).toBe(409);
+      expect((await refused.json()).error).toContain('ended');
+    }
+    const state = await (await fetch(`${server.address()}__kaya/state`)).json();
+    expect(state.history).toEqual([]);
+  });
+
+  it('Cmd+Enter in the page does not send after the review ended', async () => {
+    const { OVERLAY_SCRIPT } = await import('../src/overlay.js');
+    expect(OVERLAY_SCRIPT).toContain('if(state.ended) return false;');
+    if (!chrome) return;
+    const dom = await servedDom(`<!doctype html><html><body><main style="padding:40px">Page</main>
+<script type="application/json" id="report"></script>
+<script>
+(async () => {
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  await fetch('/__kaya/end', { method: 'POST' });
+  await wait(1800);
+  const input = document.querySelector('#kaya-convo [data-input]');
+  input.disabled = false;
+  input.value = 'sent after end by shortcut';
+  input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true, cancelable: true }));
+  await wait(600);
+  const st = await (await fetch('/__kaya/state')).json();
+  document.getElementById('report').textContent = JSON.stringify({ history: (st.history || []).length, pending: document.querySelectorAll('#kaya-convo .kaya-pitem').length });
+})();
+</script></body></html>`);
+    const report = JSON.parse((dom.match(/<script type="application\/json" id="report">([\s\S]*?)<\/script>/) || [])[1] || '{}');
+    expect(report.history).toBe(0);
+    expect(report.pending).toBe(0);
+  }, 30000);
+});
+
+describe('overlay keeps notes and reports failures (faults 2, 4, 10, 11)', () => {
+  it('holds back an artifact reload while a note box holds text', async () => {
+    if (!chrome) return;
+    const dom = await servedDom(`<!doctype html><html data-kaya-annotate="on"><body><div id="box" style="margin:60px;padding:30px;border:1px solid #333">Box</div>
+<script type="application/json" id="report"></script>
+<script>
+(async () => {
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const run = Number(localStorage.getItem('reproRun') || 0) + 1;
+  localStorage.setItem('reproRun', String(run));
+  const orig = window.fetch;
+  window.fetch = async function(input, init){
+    const url = String(input);
+    const res = await orig(input, init);
+    if (url.indexOf('/state?') !== -1) {
+      const d = await res.json();
+      const total = Number(sessionStorage.getItem('reproStateCalls') || 0) + 1;
+      sessionStorage.setItem('reproStateCalls', String(total));
+      d.fileMtime = total === 1 ? 100 : 200;
+      return new Response(JSON.stringify(d), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    return res;
+  };
+  await wait(600);
+  if (run === 1) {
+    const box = document.getElementById('box'); const r = box.getBoundingClientRect();
+    box.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: r.left + 4, clientY: r.top + 4 }));
+    await wait(100);
+    document.querySelector('#kaya-pop [data-pop-input]').value = 'half-typed note';
+    await wait(2200);
+  }
+  await wait(400);
+  document.getElementById('report').textContent = JSON.stringify({
+    run,
+    popOpen: document.getElementById('kaya-pop').classList.contains('kaya-show'),
+    popValue: document.querySelector('#kaya-pop [data-pop-input]').value
+  });
+})();
+</script></body></html>`);
+    const report = JSON.parse((dom.match(/<script type="application\/json" id="report">([\s\S]*?)<\/script>/) || [])[1] || '{}');
+    expect(report.run).toBe(1);
+    expect(report.popOpen).toBe(true);
+    expect(report.popValue).toBe('half-typed note');
+  }, 30000);
+
+  it('Escape does not discard text already typed in a note box', async () => {
+    if (!chrome) return;
+    const dom = await servedDom(`<!doctype html><html data-kaya-annotate="on"><body><div id="box" style="margin:60px;padding:30px;border:1px solid #333">Box</div>
+<script type="application/json" id="report"></script>
+<script>
+(async () => {
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  await wait(600);
+  const box = document.getElementById('box'); const r = box.getBoundingClientRect();
+  box.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: r.left + 4, clientY: r.top + 4 }));
+  await wait(100);
+  const input = document.querySelector('#kaya-pop [data-pop-input]');
+  input.value = 'keep me on escape';
+  input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  await wait(200);
+  document.getElementById('report').textContent = JSON.stringify({
+    popOpen: document.getElementById('kaya-pop').classList.contains('kaya-show'),
+    popValue: input.value
+  });
+})();
+</script></body></html>`);
+    const report = JSON.parse((dom.match(/<script type="application\/json" id="report">([\s\S]*?)<\/script>/) || [])[1] || '{}');
+    expect(report.popOpen).toBe(true);
+    expect(report.popValue).toBe('keep me on escape');
+  }, 30000);
+
+  it('a failed Send shows a visible notice that the note is kept, and Retry sends it', async () => {
+    if (!chrome) return;
+    const dom = await servedDom(`<!doctype html><html><body><main style="padding:40px">Page</main>
+<script type="application/json" id="report"></script>
+<script>
+(async () => {
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  window.reproFail = true;
+  const orig = window.fetch;
+  window.fetch = function(input, init){
+    if (window.reproFail && String(input).indexOf('/feedback') !== -1) return Promise.reject(new TypeError('server down'));
+    return orig(input, init);
+  };
+  await wait(600);
+  document.querySelector('#kaya-convo [data-input]').value = 'a note kept locally';
+  document.querySelector('#kaya-convo [data-send]').click();
+  await wait(700);
+  const conn = document.querySelector('#kaya-convo [data-connnotice]');
+  const visible = conn && getComputedStyle(conn).display !== 'none';
+  const notice = visible ? conn.textContent : '';
+  const retry = document.querySelector('#kaya-convo [data-retry]');
+  const queued = document.querySelectorAll('#kaya-convo .kaya-pitem').length;
+  window.reproFail = false;
+  retry.click();
+  await wait(900);
+  const after = conn && getComputedStyle(conn).display !== 'none' ? conn.textContent : '';
+  const st = await (await orig('/__kaya/state')).json();
+  document.getElementById('report').textContent = JSON.stringify({
+    notice, queued, retry: !!retry, afterVisible: !!after,
+    pendingAfter: document.querySelectorAll('#kaya-convo .kaya-pitem').length,
+    history: (st.history || []).length
+  });
+})();
+</script></body></html>`);
+    const report = JSON.parse((dom.match(/<script type="application\/json" id="report">([\s\S]*?)<\/script>/) || [])[1] || '{}');
+    expect(report.notice).toContain('Not delivered');
+    expect(report.notice).toContain('still kept here');
+    expect(report.queued).toBe(1);
+    expect(report.retry).toBe(true);
+    expect(report.afterVisible).toBe(false);
+    expect(report.pendingAfter).toBe(0);
+    expect(report.history).toBe(1);
+  }, 30000);
+
+  it('a failed check-in shows a visible notice and clears when the server is reachable again', async () => {
+    if (!chrome) return;
+    const dom = await servedDom(`<!doctype html><html><body><main style="padding:40px">Page</main>
+<script type="application/json" id="report"></script>
+<script>
+(async () => {
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  window.reproFail = true;
+  const orig = window.fetch;
+  window.fetch = function(input, init){
+    if (window.reproFail && String(input).indexOf('/state?') !== -1) return Promise.reject(new TypeError('server down'));
+    return orig(input, init);
+  };
+  await wait(1500);
+  const conn = document.querySelector('#kaya-convo [data-connnotice]');
+  const during = conn && getComputedStyle(conn).display !== 'none' ? conn.textContent : '';
+  window.reproFail = false;
+  await wait(1600);
+  const after = conn && getComputedStyle(conn).display !== 'none' ? conn.textContent : '';
+  document.getElementById('report').textContent = JSON.stringify({ during, after });
+})();
+</script></body></html>`, 10000);
+    const report = JSON.parse((dom.match(/<script type="application\/json" id="report">([\s\S]*?)<\/script>/) || [])[1] || '{}');
+    expect(report.during).toMatch(/Cannot reach the review server|could not be reached/);
+    expect(report.during).toContain('still kept here');
+    expect(report.after).toBe('');
+  }, 30000);
+
+  it('shows an error on the page when an image over 5 MB is refused', async () => {
+    if (!chrome) return;
+    const dom = await servedDom(`<!doctype html><html data-kaya-annotate="on"><body><div id="box" style="margin:60px;padding:30px;border:1px solid #333">Box</div>
+<script type="application/json" id="report"></script>
+<script>
+(async () => {
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  await wait(600);
+  const box = document.getElementById('box'); const r = box.getBoundingClientRect();
+  box.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: r.left + 4, clientY: r.top + 4 }));
+  await wait(150);
+  const input = document.querySelector('#kaya-pop [data-pop-input]');
+  const big = new File([new Uint8Array(5 * 1024 * 1024 + 200 * 1024)], 'big.png', { type: 'image/png' });
+  const ev = new Event('drop', { bubbles: true, cancelable: true });
+  Object.defineProperty(ev, 'dataTransfer', { value: { items: [{ kind: 'file', getAsFile: () => big }] } });
+  input.dispatchEvent(ev);
+  await wait(1200);
+  const err = document.querySelector('#kaya-pop [data-pop-error]');
+  document.getElementById('report').textContent = JSON.stringify({
+    shown: err && getComputedStyle(err).display !== 'none',
+    text: err ? err.textContent : ''
+  });
+})();
+</script></body></html>`, 10000);
+    const report = JSON.parse((dom.match(/<script type="application\/json" id="report">([\s\S]*?)<\/script>/) || [])[1] || '{}');
+    expect(report.shown).toBe(true);
+    expect(report.text).toMatch(/larger than 5 MB/);
+  }, 30000);
+
+  it('adds the dark default only to pages with no background of their own', async () => {
+    if (!chrome) return;
+    const page = (style) => `<!doctype html><html><head>${style ? `<style>${style}</style>` : ''}</head><body><main>Page</main>
+<script type="application/json" id="report"></script>
+<script>
+window.addEventListener('load', () => setTimeout(() => {
+  document.getElementById('report').textContent = JSON.stringify({
+    html: getComputedStyle(document.documentElement).backgroundColor,
+    body: getComputedStyle(document.body).backgroundColor
+  });
+}, 400));
+</script></body></html>`;
+    const reportOf = (dom) => JSON.parse((dom.match(/<script type="application\/json" id="report">([\s\S]*?)<\/script>/) || [])[1] || '{}');
+    const white = reportOf(await servedDom(page('body{background:#ffffff;color:#111}')));
+    expect(white.body).toBe('rgb(255, 255, 255)');
+    expect(white.html).not.toBe('rgb(11, 11, 11)');
+    const plain = reportOf(await servedDom(page('')));
+    expect(plain.html).toBe('rgb(11, 11, 11)');
+    expect(plain.body).toBe('rgb(15, 15, 15)');
+  }, 40000);
 });

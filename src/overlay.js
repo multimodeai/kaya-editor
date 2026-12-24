@@ -4,8 +4,28 @@ export const OVERLAY_SCRIPT = `
 (() => {
   const base = '__KAYA_BASE__';
   const html = document.documentElement;
-  const state = { annotate:false, queued:[], ended:false, lastReply:'', suppressClick:false, ctx:null, ref:null };
+  const state = { annotate:false, queued:[], ended:false, lastReply:'', suppressClick:false, ctx:null, ref:null,
+    sendFailed:false, offline:false, retryEnd:false };
   const clientId = 'c' + Math.random().toString(36).slice(2, 12);
+
+  // Kaya's dark default should only paint a page that sets no background of its
+  // own. A white body under Kaya's dark html showed as a white box in a black frame.
+  (function chooseBaseTheme(){
+    const baseStyle = document.getElementById('kaya-base');
+    if(!baseStyle) return;
+    const sheet = baseStyle.sheet;
+    if(sheet) sheet.disabled = true; else baseStyle.disabled = true;
+    const painted = function(el){
+      if(!el) return false;
+      const s = getComputedStyle(el);
+      const color = s.backgroundColor || '';
+      const hasColor = color !== '' && color !== 'transparent' && color !== 'rgba(0, 0, 0, 0)';
+      return hasColor || (s.backgroundImage && s.backgroundImage !== 'none');
+    };
+    const own = painted(html) || painted(document.body);
+    if(own){ if(baseStyle.parentNode) baseStyle.parentNode.removeChild(baseStyle); }
+    else { if(sheet) sheet.disabled = false; else baseStyle.disabled = false; }
+  })();
 
   // Staged annotations live in sessionStorage so a reload - deliberate, accidental,
   // or a browser crash - never silently destroys work the user has already typed.
@@ -56,6 +76,7 @@ export const OVERLAY_SCRIPT = `
   pop.innerHTML = '<div class="kaya-pop-head" data-pop-head></div>'
     + '<textarea data-pop-input placeholder="Tell the agent what to change here..."></textarea>'
     + '<div class="kaya-pop-hint">Enter to queue \\u00b7 \\u2318 + Enter to send now \\u00b7 paste an image to attach it<span data-pop-att></span></div>'
+    + '<div class="kaya-pop-error" data-pop-error></div>'
     + '<div class="kaya-pop-actions"><button class="kaya-pop-cancel" data-pop-cancel>Cancel</button><button class="kaya-pop-queue" data-kaya-queue data-pop-queue>Queue</button></div>';
 
   const convo = document.createElement('aside'); convo.id='kaya-convo';
@@ -64,6 +85,7 @@ export const OVERLAY_SCRIPT = `
     + '<div class="kaya-log" data-log data-kaya-reply></div>'
     + '<div class="kaya-pending" data-pending></div>'
     + '<div class="kaya-otherbanner" data-otherbanner><span data-otherbanner-text>This review is open in another tab.</span> <button data-takeover>Take over here</button></div>'
+    + '<div class="kaya-connbar" data-connnotice><span data-connnotice-text></span><button class="kaya-connretry" data-retry>Retry</button></div>'
     + '<div class="kaya-composer"><textarea data-input placeholder="Write a message for the agent..."></textarea>'
     + '<div class="kaya-sendhint" data-sendhint></div>'
     + '<div class="kaya-send-row"><button class="kaya-btn-primary" data-send>Send to Agent</button><button class="kaya-btn-ghost" data-end>Send &amp; End</button></div></div>';
@@ -82,6 +104,9 @@ export const OVERLAY_SCRIPT = `
   const overflowBtn = nav.querySelector('[data-overflow]');
   if(overflowBtn) overflowBtn.addEventListener('click', cycleOverflow);
   const popHead = pop.querySelector('[data-pop-head]'); const popInput = pop.querySelector('[data-pop-input]');
+  const popError = pop.querySelector('[data-pop-error]');
+  function showPopError(text){ if(!popError) return; popError.textContent=text||''; popError.classList.toggle('kaya-show', !!text); }
+  function popDrafting(){ return pop.classList.contains('kaya-show') && (popInput.value.length>0 || ((state.pendingAttachments||[]).length>0)); }
 
   // On a wide screen the conversation can be folded away to give the artifact the
   // full width. The choice is kept per review across reloads, and the navbar
@@ -296,6 +321,7 @@ export const OVERLAY_SCRIPT = `
     const editing = state.editing!=null && state.queued[state.editing];
     popHead.innerHTML=(editing ? 'Edit note on ' : 'Annotate ')+'<b>'+esc(ref||'your message')+'</b>';
     popInput.value = editing ? (editing.note||'') : '';
+    showPopError('');
     popQueueBtn.textContent = editing ? 'Save' : 'Queue';
     if(state.showAttachCount) state.showAttachCount();
     pop.classList.add('kaya-show');
@@ -307,11 +333,16 @@ export const OVERLAY_SCRIPT = `
   }
   function closePop(){
     pop.classList.remove('kaya-show'); state.ctx=null; state.ref=null; state.editing=null; hideHl();
+    showPopError('');
     // Anything pasted onto an abandoned note is abandoned with it, or it would
     // silently reattach to whatever note is written next.
     if(state.pendingAttachments && state.pendingAttachments.length){
       state.pendingAttachments.length=0;
       if(state.showAttachCount) state.showAttachCount();
+    }
+    if(state.needsReload && !state.queued.length){
+      state.needsReload=false; state.leaving=true;
+      setTimeout(function(){ location.reload(); }, 0);
     }
   }
   pop.querySelector('[data-pop-cancel]').addEventListener('click', closePop);
@@ -321,7 +352,7 @@ export const OVERLAY_SCRIPT = `
     if(composing(e)) return;
     if(e.key==='Enter' && (e.metaKey||e.ctrlKey)){ e.preventDefault(); queueFromPop(true); }
     else if(e.key==='Enter' && !e.shiftKey){ e.preventDefault(); queueFromPop(false); }
-    else if(e.key==='Escape'){ e.preventDefault(); closePop(); }
+    else if(e.key==='Escape'){ e.preventDefault(); if(popInput.value.length || (state.pendingAttachments||[]).length) return; closePop(); }
   });
   function queueFromPop(sendNow){
     const note=popInput.value.trim(); if(!note) return;
@@ -482,25 +513,39 @@ export const OVERLAY_SCRIPT = `
     });
   }
   async function uploadAttachment(file){
-    const data=await readAsBase64(file); if(!data) return null;
+    const limit=5*1024*1024;
+    if(file.size>limit) return { error:'Image not attached: it is larger than 5 MB.' };
+    const data=await readAsBase64(file); if(!data) return { error:'Image not attached: the file could not be read.' };
     try{
       const r=await fetch(base+'/attach',{method:'POST',headers:{'content-type':'application/json'},
         body:JSON.stringify({ mime:file.type, name:file.name||'pasted', data:data })});
-      if(!r.ok) return null;
-      return await r.json();
-    }catch(_e){ return null; }
+      if(!r.ok){
+        let reason='';
+        try{ const d=await r.json(); reason=(d&&d.error)||''; }catch(_e){}
+        if(reason==='attachment too large') return { error:'Image not attached: it is larger than 5 MB.' };
+        return { error:'Image not attached'+(reason?': '+reason:'.') };
+      }
+      const value=await r.json();
+      return { path:value.path, value:value };
+    }catch(_e){ return { error:'Image not attached: the review server could not be reached.' }; }
   }
   // Pending uploads for the note being written right now, moved onto the item
   // when it is queued.
   state.pendingAttachments=[];
-  function wireAttach(el, badge){
+  function wireAttach(el, badge, errorEl){
     if(!el) return;
     const take=async function(e){
       const files=attachmentsFrom(e); if(!files.length) return;
       e.preventDefault();
       for(let i=0;i<files.length && state.pendingAttachments.length<10;i++){
         const a=await uploadAttachment(files[i]);
-        if(a && a.path){ state.pendingAttachments.push(a); }
+        if(a && a.path){
+          state.pendingAttachments.push(a);
+          if(errorEl){ errorEl.textContent=''; errorEl.classList.remove('kaya-show'); }
+        } else if(a && a.error){
+          if(errorEl){ errorEl.textContent=a.error; errorEl.classList.add('kaya-show'); }
+          else { showSendHint(a.error); }
+        }
       }
       if(badge) badge();
     };
@@ -521,6 +566,7 @@ export const OVERLAY_SCRIPT = `
     }catch(_e){ return null; }
   }
   async function send(endAfter){
+    if(state.ended) return false;
     const msg=composerInput.value.trim();
     // Notes typed in another tab stay in that tab and are sent only from there.
     // Ending from here would strand them, so Send & End holds off and says why;
@@ -557,8 +603,9 @@ export const OVERLAY_SCRIPT = `
     }catch(_e){
       try{ ok=(await post(null)).ok; }catch(_e2){ ok=false; }
     }
-    if(!ok){ applyEnded(); return false; }  // rejected/failed atomically - state.queued was never touched, so it is still all there to retry
+    if(!ok){ applyEnded(); state.sendFailed=true; state.retryEnd=!!endAfter; renderConnectionNotice(); return false; }  // rejected/failed atomically - state.queued was never touched, so it is still all there to retry
     state.queued=[]; renderPending(); clearStage();
+    state.sendFailed=false; state.retryEnd=false; renderConnectionNotice();
     if(endAfter) state.ended=true;
     applyEnded();
     if(state.needsReload){
@@ -585,13 +632,39 @@ export const OVERLAY_SCRIPT = `
       if(popAtt) popAtt.textContent = n ? ' \\u00b7 ' + n + ' image' + (n===1?'':'s') + ' attached' : '';
       countEl.classList.toggle('kaya-on', state.queued.length>0 || n>0);
     };
-    wireAttach(popInput, show);
+    wireAttach(popInput, show, popError);
     wireAttach(composerInput, show);
     state.showAttachCount=show;
   })();
   const sendHintEl=q('[data-sendhint]');
   function showSendHint(text){ sendHintEl.textContent=text; sendHintEl.classList.add('kaya-show'); }
   function hideSendHint(){ sendHintEl.classList.remove('kaya-show'); }
+  const connNoticeEl=q('[data-connnotice]');
+  const connNoticeText=connNoticeEl?connNoticeEl.querySelector('[data-connnotice-text]'):null;
+  const retryBtn=connNoticeEl?connNoticeEl.querySelector('[data-retry]'):null;
+  function renderConnectionNotice(){
+    if(!connNoticeEl) return;
+    if(state.sendFailed){
+      const n=state.queued.length;
+      connNoticeText.textContent = n
+        ? 'Not delivered: the review server could not be reached. Your '+n+' note'+(n===1?' is':'s are')+' still kept here.'
+        : 'Not delivered: the review server could not be reached.';
+      if(retryBtn) retryBtn.textContent='Retry send';
+      connNoticeEl.classList.add('kaya-show');
+      return;
+    }
+    if(state.offline){
+      connNoticeText.textContent='Cannot reach the review server. Any unsent notes are still kept here.';
+      if(retryBtn) retryBtn.textContent='Retry';
+      connNoticeEl.classList.add('kaya-show');
+      return;
+    }
+    connNoticeEl.classList.remove('kaya-show');
+  }
+  if(retryBtn) retryBtn.addEventListener('click', function(){
+    if(state.sendFailed) send(!!state.retryEnd);
+    else refresh();
+  });
   // Sign off when this tab goes away, so a reload is never counted as a second
   // tab still holding the notes the reload has just restored here.
   window.addEventListener('pagehide', function(){ try{ fetch(base+'/state?client='+clientId+'&leaving=1',{keepalive:true}); }catch(_e){} });
@@ -613,7 +686,7 @@ export const OVERLAY_SCRIPT = `
   }
   sendBtn.addEventListener('click', function(){ send(false); });
   endBtn.addEventListener('click', function(){ send(true); });
-  composerInput.addEventListener('keydown', function(e){ if(composing(e)) return; if(e.key==='Enter' && (e.metaKey||e.ctrlKey)){ e.preventDefault(); send(false); } });
+  composerInput.addEventListener('keydown', function(e){ if(composing(e)) return; if(state.ended) return; if(e.key==='Enter' && (e.metaKey||e.ctrlKey)){ e.preventDefault(); send(false); } });
 
   // ---- navbar overflow menu ----
   const menu = nav.querySelector('[data-menu]');
@@ -966,7 +1039,10 @@ export const OVERLAY_SCRIPT = `
 
   logEl.innerHTML='<div class="kaya-empty">No messages yet.<br>Flip on <b>Annotate</b>, click a box or select some text, add a note, then <b>Send to Agent</b>.</div>';
   async function refresh(){
-    try{ const r=await fetch(base+'/state?client='+clientId+'&staged='+state.queued.length); if(!r.ok) return; const d=await r.json();
+    try{ const r=await fetch(base+'/state?client='+clientId+'&staged='+state.queued.length);
+      if(!r.ok){ state.offline=true; renderConnectionNotice(); return; }
+      const d=await r.json();
+      state.offline=false; renderConnectionNotice();
       state.history=d.history||[];
       renderHistory(state.history, d.presence); markAsks();
       renderPresence(d.presence);
@@ -984,11 +1060,11 @@ export const OVERLAY_SCRIPT = `
         if(state.fileMtime==null){ state.fileMtime=d.fileMtime; validateAnchors(); }
         else if(d.fileMtime!==state.fileMtime){
           state.fileMtime=d.fileMtime;
-          if(!state.queued.length){ location.reload(); return; }
+          if(!state.queued.length && !popDrafting()){ location.reload(); return; }
           state.needsReload=true;
         }
       }
-    } catch(_e){}
+    } catch(_e){ state.offline=true; renderConnectionNotice(); }
   }
   refresh(); window.setInterval(refresh, 1200);
 })();

@@ -1,13 +1,66 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { constants as fsConstants, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
+// Before 0.4.10 the state folder sat in the system temp folder, which macOS
+// empties on restart. Move whatever is there into the home folder once, without
+// ever overwriting newer state already in the home folder, and leave the old
+// copy untouched unless every copied file is verified byte for byte.
+function migrateTempState(legacy, directory) {
+  if (resolve(legacy) === resolve(directory)) return;
+  let entries;
+  try {
+    if (!statSync(legacy).isDirectory()) return;
+    entries = readdirSync(legacy);
+  } catch (_error) { return; }
+  if (!entries.length) return;
+  // Unexpected layout (subdirectories, symlinks): leave the old folder alone.
+  for (const name of entries) {
+    try { if (!statSync(join(legacy, name)).isFile()) return; }
+    catch (_error) { return; }
+  }
+  mkdirSync(directory, { recursive: true });
+  for (const name of entries) {
+    const source = join(legacy, name);
+    const target = join(directory, name);
+    // Never overwrite state the new folder already holds: it may be newer.
+    if (existsSync(target)) continue;
+    try {
+      copyFileSync(source, target, fsConstants.COPYFILE_EXCL);
+      const original = readFileSync(source);
+      const copy = readFileSync(target);
+      if (!original.equals(copy)) {
+        try { unlinkSync(target); } catch (_error) { /* leave it for inspection */ }
+        return;
+      }
+    } catch (_error) {
+      // Another process may have created the target while we copied; treat that
+      // as newer state too. Any other failure leaves the old folder untouched.
+      if (existsSync(target)) continue;
+      return;
+    }
+  }
+  // Every file is either verified copied or already present in the new folder.
+  try { rmSync(legacy, { recursive: true, force: true }); } catch (_error) { /* best effort */ }
+}
+
 export function registryDirectory() {
   const configured = process.env.KAYA_STATE_DIR;
-  const directory = configured ? resolve(configured) : join(tmpdir(), 'kaya-editor');
+  if (configured) {
+    const directory = resolve(configured);
+    mkdirSync(directory, { recursive: true });
+    return directory;
+  }
+  const directory = defaultStateDirectory();
+  migrateTempState(join(tmpdir(), 'kaya-editor'), directory);
   mkdirSync(directory, { recursive: true });
   return directory;
+}
+
+// One dated log per day for the shared server, in the state folder.
+export function serverLogPath(date = new Date()) {
+  return join(registryDirectory(), `server-${date.toISOString().slice(0, 10)}.log`);
 }
 
 export function keyFor(file) {

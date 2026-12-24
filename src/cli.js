@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { closeSync, existsSync, openSync } from 'node:fs';
 import { dirname, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
@@ -8,7 +8,7 @@ import {
 import { DEFAULT_PORT } from './constants.js';
 import { exportHtml } from './export.js';
 import { KayaDaemon, isReviewableFile, startKayaServer } from './server.js';
-import { listRegistries, readDaemon, readRegistry, registryDirectory, urlKeyFor } from './registry.js';
+import { listRegistries, readDaemon, readRegistry, registryDirectory, serverLogPath, urlKeyFor } from './registry.js';
 import { VERSION } from './version.js';
 
 const cliFile = fileURLToPath(import.meta.url);
@@ -165,7 +165,12 @@ async function ensureDaemon() {
   // worktree. The state directory goes in absolute, since the child resolves
   // a relative KAYA_STATE_DIR against its own, new, working directory.
   const state = registryDirectory();
-  const child = spawn(process.execPath, [cliFile, '--daemon'], { detached: true, stdio: 'ignore', cwd: state, env: { ...process.env, KAYA_STATE_DIR: state } });
+  // Keep the server's output in a dated log in the state folder instead of
+  // discarding it: when it crashes or refuses a request there is a trace.
+  let log = 'ignore';
+  try { log = openSync(serverLogPath(), 'a'); } catch (_error) { /* no log file: still start the server */ }
+  const child = spawn(process.execPath, [cliFile, '--daemon'], { detached: true, stdio: ['ignore', log, log], cwd: state, env: { ...process.env, KAYA_STATE_DIR: state } });
+  if (typeof log === 'number') { try { closeSync(log); } catch (_error) { /* already closed */ } }
   child.unref();
   const up = await waitFor(async () => Boolean(await liveDaemon()));
   if (!up) {
@@ -661,7 +666,8 @@ diagrams (flows, architecture, state, concepts):
 
 environment:
   KAYA_PORT                 Port of the shared review server (default ${DEFAULT_PORT})
-  KAYA_STATE_DIR            Where reviews, conversations and attachments are kept
+  KAYA_STATE_DIR            Where reviews, conversations, attachments and server logs are
+                            kept (default ~/.kaya-editor)
   KAYA_IDLE_TIMEOUT_MS      Idle time before the server stops itself (default 30 minutes)
   KAYA_DISCONNECT_GRACE_MS  How long a closed review tab may come back before a poll
                             reports it disconnected (default 15000). A poll with
