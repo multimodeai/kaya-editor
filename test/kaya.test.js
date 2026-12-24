@@ -2486,6 +2486,7 @@ const drop = (el, sizes) => {
   Object.defineProperty(ev, 'dataTransfer', { value: { items: files.map((f) => ({ kind: 'file', getAsFile: () => f })) } });
   el.dispatchEvent(ev);
 };
+const attached = async () => { while (!$('#kaya-pop [data-pop-att]').textContent) await wait(20); };
 const orig = window.fetch;
 (async () => { ${script} })();
 </script></body></html>`;
@@ -2500,7 +2501,7 @@ const orig = window.fetch;
     return new Response(JSON.stringify(d), { status: 200 });
   };
   await wait(1500);
-  if (run > 1) return report({ run, pending: document.querySelectorAll('#kaya-convo .kaya-pitem').length });`;
+  if (run > 1) return report({ run, held: sessionStorage.getItem('held'), pending: document.querySelectorAll('#kaya-convo .kaya-pitem').length });`;
 
   it.skipIf(!chrome)('regression: sending a message does not reload away a half-typed note', async () => {
     const r = await reported(`${SAVES}
@@ -2515,20 +2516,29 @@ const orig = window.fetch;
     expect(r).toEqual({ run: 1, text: 'half-typed', sent: 1 });
   }, 30000);
 
-  it.skipIf(!chrome)('regression: an image attached to a message holds the reload back, which then follows the send', async () => {
+  it.skipIf(!chrome)('regression: an image left in the composer with no text never holds a reload back', async () => {
     const r = await reported(`${SAVES}
   drop($('#kaya-convo [data-input]'), [1000]);
-  await wait(300);
-  window.changed = true;
-  await wait(1500);
-  $('#kaya-convo [data-input]').value = 'with image';
+  await attached();
   $('#kaya-convo [data-send]').click();
+  window.changed = true;
   await wait(2500);
   report({ run, reloaded: false });`);
-    expect(r).toEqual({ run: 2, pending: 0 });
-    const sent = activeServers.at(-1).queue;
-    expect(sent).toHaveLength(1);
-    expect(sent[0].attachments).toHaveLength(1);
+    expect(r).toEqual({ run: 2, held: null, pending: 0 });
+  }, 30000);
+
+  it.skipIf(!chrome)('an image in an open note box holds the reload back until the box is cancelled', async () => {
+    const r = await reported(`${SAVES}
+  await openBox();
+  drop($('#kaya-pop [data-pop-input]'), [1000]);
+  await attached();
+  window.changed = true;
+  await wait(1500);
+  sessionStorage.setItem('held', $('#kaya-pop [data-pop-att]').textContent.trim());
+  $('#kaya-pop [data-pop-cancel]').click();
+  await wait(2500);
+  report({ run, reloaded: false });`);
+    expect(r).toEqual({ run: 2, held: '\u00b7 1 image attached', pending: 0 });
   }, 30000);
 
   it.skipIf(!chrome)('regression: a refused image stays reported after check-ins and after another image succeeds', async () => {
@@ -2536,9 +2546,15 @@ const orig = window.fetch;
   await wait(600);
   drop($('#kaya-convo [data-input]'), [6 * 1024 * 1024, 1000]);
   await wait(3000);
-  report({ error: shown($('#kaya-convo [data-att-error]')), attached: $('#kaya-pop [data-pop-att]').textContent });`);
+  const error = shown($('#kaya-convo [data-att-error]'));
+  $('#kaya-convo [data-input]').value = 'with image';
+  $('#kaya-convo [data-send]').click();
+  await wait(800);
+  report({ error });`);
     expect(r.error).toContain('larger than 5 MB');
-    expect(r.attached).toContain('1 image attached');
+    const sent = activeServers.at(-1).queue;
+    expect(sent).toHaveLength(1);
+    expect(sent[0].attachments).toHaveLength(1);
   }, 30000);
 
   it.skipIf(!chrome)('regression: with the panel folded, a failed send shows on the navbar and clears when the note is removed', async () => {

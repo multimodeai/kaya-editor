@@ -5,7 +5,7 @@ export const OVERLAY_SCRIPT = `
   const base = '__KAYA_BASE__';
   const html = document.documentElement;
   const state = { annotate:false, queued:[], ended:false, lastReply:'', suppressClick:false, ctx:null, ref:null,
-    sendFailed:'', offline:'', uploading:0 };
+    sendFailed:'', offline:'' };
   const clientId = 'c' + Math.random().toString(36).slice(2, 12);
 
   // Kaya's dark default should only paint a page that sets no background of its
@@ -107,11 +107,11 @@ export const OVERLAY_SCRIPT = `
   const popHead = pop.querySelector('[data-pop-head]'); const popInput = pop.querySelector('[data-pop-input]');
   const popError = pop.querySelector('[data-pop-error]');
   function showError(el, text){ el.textContent=text; el.classList.toggle('kaya-show', !!text); }
-  // A reload keeps the composer's text but drops anything else not sent yet: an
-  // open note box's text, and images attached or still uploading.
+  // Only unsent work the reviewer can see holds a reload back: queued notes, and
+  // an open note box with text or an image in it.
   function safeToReload(){
-    return !state.queued.length && !state.pendingAttachments.length && !state.uploading
-      && !(pop.classList.contains('kaya-show') && popInput.value);
+    return !state.queued.length
+      && !(pop.classList.contains('kaya-show') && (popInput.value || state.pendingAttachments.length));
   }
 
   // On a wide screen the conversation can be folded away to give the artifact the
@@ -541,13 +541,11 @@ export const OVERLAY_SCRIPT = `
       const files=attachmentsFrom(e); if(!files.length) return;
       e.preventDefault();
       showError(errorEl, '');
-      state.uploading++;
       for(let i=0;i<files.length;i++){
         const a=state.pendingAttachments.length<10 ? await uploadAttachment(files[i]) : { error:'Image not attached: a note holds up to 10 images.' };
         if(a.path) state.pendingAttachments.push(a);
         else showError(errorEl, a.error);
       }
-      state.uploading--;
       badge();
     };
     el.addEventListener('paste', take);
