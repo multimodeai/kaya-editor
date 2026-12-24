@@ -24,8 +24,9 @@ function dataUri(file) {
 
 function localFile(base, reference) {
   if (!reference || /^(data:|#|\/)/i.test(reference) || /^https?:/i.test(reference)) return undefined;
-  const clean = reference.split(/[?#]/, 1)[0];
-  const file = resolve(base, clean);
+  let clean = reference.replace(/&amp;/g, '&').split(/[?#]/, 1)[0];
+  try { clean = decodeURIComponent(clean); } catch (_error) {}
+  const file = resolve(base, `./${clean}`);
   return existsSync(file) ? file : undefined;
 }
 
