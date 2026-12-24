@@ -107,6 +107,11 @@ export const OVERLAY_SCRIPT = `
   const popHead = pop.querySelector('[data-pop-head]'); const popInput = pop.querySelector('[data-pop-input]');
   const popError = pop.querySelector('[data-pop-error]');
   function showError(el, text){ el.textContent=text; el.classList.toggle('kaya-show', !!text); }
+  const TOO_MANY_IMAGES='Image not attached: a note holds up to 10 images.';
+  function imageRoom(){
+    const edited=state.editing!=null && state.queued[state.editing];
+    return 10-state.pendingAttachments.length-((edited && edited.attachments)||[]).length;
+  }
   // Only unsent work the reviewer can see holds a reload back: queued notes, and
   // an open note box with text or an image in it.
   function safeToReload(){
@@ -329,6 +334,7 @@ export const OVERLAY_SCRIPT = `
     popHead.innerHTML=(editing ? 'Edit note on ' : 'Annotate ')+'<b>'+esc(ref||'your message')+'</b>';
     popInput.value = editing ? (editing.note||'') : '';
     showError(popError, '');
+    if(imageRoom()<0){ state.pendingAttachments.splice(imageRoom()); showError(popError, TOO_MANY_IMAGES); }
     popQueueBtn.textContent = editing ? 'Save' : 'Queue';
     if(state.showAttachCount) state.showAttachCount();
     pop.classList.add('kaya-show');
@@ -542,9 +548,10 @@ export const OVERLAY_SCRIPT = `
       e.preventDefault();
       showError(errorEl, '');
       for(let i=0;i<files.length;i++){
-        const a=state.pendingAttachments.length<10 ? await uploadAttachment(files[i]) : { error:'Image not attached: a note holds up to 10 images.' };
-        if(a.path) state.pendingAttachments.push(a);
-        else showError(errorEl, a.error);
+        const a=await uploadAttachment(files[i]);
+        if(!a.path) showError(errorEl, a.error);
+        else if(imageRoom()<1) showError(errorEl, TOO_MANY_IMAGES);
+        else state.pendingAttachments.push(a);
       }
       badge();
     };
@@ -569,6 +576,7 @@ export const OVERLAY_SCRIPT = `
       if(state.queued.length){ state.sendFailed='this review had ended'; renderConnectionNotice(); }
       return false;
     }
+    if(!state.queued.length){ state.sendFailed=''; renderConnectionNotice(); }
     const msg=composerInput.value.trim();
     // Notes typed in another tab stay in that tab and are sent only from there.
     // Ending from here would strand them, so Send & End holds off and says why;

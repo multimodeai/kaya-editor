@@ -2587,4 +2587,51 @@ const orig = window.fetch;
     expect(r.notice).not.toContain('reached');
     expect(r.kept).toBe(1);
   }, 30000);
+
+  it.skipIf(!chrome)('regression: after a failed Send & End with nothing queued, pressing Send clears the notice', async () => {
+    const r = await reported(`
+  await wait(600);
+  const notice = () => shown($('#kaya-convo [data-connnotice]'));
+  window.fetch = (input, init) => String(input).includes('/feedback') ? Promise.reject(new TypeError('down')) : orig(input, init);
+  $('#kaya-convo [data-end]').click();
+  await wait(600);
+  const failed = notice();
+  window.fetch = orig;
+  $('#kaya-convo [data-send]').click();
+  await wait(200);
+  report({ failed, after: notice() });`);
+    expect(r.failed).toContain('Not delivered');
+    expect(r.after).toBe('');
+  }, 30000);
+
+  it.skipIf(!chrome)('regression: images past ten on an edited note are refused with a message, however they got there', async () => {
+    const r = await reported(`
+  await wait(600);
+  const label = $('#kaya-pop [data-pop-att]'), error = $('#kaya-pop [data-pop-error]');
+  const until = async (text) => { while (!label.textContent.includes(text)) await wait(20); };
+  const eight = Array(8).fill(1000), five = Array(5).fill(1000);
+  await openBox();
+  drop($('#kaya-pop [data-pop-input]'), eight);
+  await until('8 images');
+  $('#kaya-pop [data-pop-input]').value = 'many images';
+  $('#kaya-pop [data-pop-queue]').click();
+  const edit = () => $('#kaya-convo .kaya-pitem').click();
+  edit();
+  drop($('#kaya-pop [data-pop-input]'), five);
+  await until('2 images');
+  const pasted = shown(error);
+  $('#kaya-pop [data-pop-cancel]').click();
+  drop($('#kaya-convo [data-input]'), five);
+  await until('5 images');
+  edit();
+  const opened = shown(error), kept = label.textContent;
+  $('#kaya-pop [data-pop-queue]').click();
+  $('#kaya-convo [data-send]').click();
+  await wait(1000);
+  report({ pasted, opened, kept });`);
+    expect(r.pasted).toContain('up to 10 images');
+    expect(r.opened).toContain('up to 10 images');
+    expect(r.kept).toContain('2 images attached');
+    expect(activeServers.at(-1).queue[0].attachments).toHaveLength(10);
+  }, 30000);
 });
