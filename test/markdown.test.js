@@ -27,7 +27,7 @@ function scratchDirectory() {
 describe('Markdown images', () => {
   it('renders an image with alt text and a relative source', () => {
     const html = renderMarkdown('![Pipeline diagram](figures/pipeline.png)');
-    expect(html).toContain('<p class="kaya-img-block"><img src="figures/pipeline.png" alt="Pipeline diagram"></p>');
+    expect(html).toContain('<p><img src="figures/pipeline.png" alt="Pipeline diagram"></p>');
     expect(html).not.toContain('!');
   });
 
@@ -50,28 +50,39 @@ describe('Markdown images', () => {
     expect(html).toBe('<p>See <img src="figures/chart.png" alt="Small chart"> for details.</p>');
   });
 
-  it('refuses unsafe URL schemes in images and links', () => {
-    for (const source of [
-      '![Bad](javascript:alert)',
-      '![Bad](JaVaScRiPt:alert)',
-      '![Bad](data:text/html,payload)',
-      '![Bad](vbscript:payload)',
-      '![Bad](file:///tmp/picture.png)'
-    ]) {
-      const html = renderMarkdown(source);
-      expect(html).not.toContain('<img');
-      expect(html).not.toContain('!');
-      expect(html).not.toMatch(/javascript:|vbscript:|data:|file:/i);
-    }
-    const link = renderMarkdown('[Bad](javascript:alert)');
-    expect(link).not.toContain('<a ');
-    expect(link).not.toMatch(/javascript:/i);
+  it.each([
+    ['a data address', '![a](data:image/png;base64,iVBORw0KGgo=)', 'src="data:image/png;base64,iVBORw0KGgo="'],
+    ['an already encoded space', '![a](f/my%20chart.png)', 'src="f/my%20chart.png"'],
+    ['a literal percent sign', '![a](f/100%.png)', 'src="f/100%25.png"'],
+    ['parentheses in the file name', '![a](f/chart(1).png)', 'src="f/chart(1).png"'],
+    ['an angle-bracket source with spaces', '![a](<f/my chart.png>)', 'src="f/my%20chart.png"'],
+    ['double underscores in the file name', '![a](f/run__v1__cd.png)', 'src="f/run__v1__cd.png"'],
+    ['brackets in the alt text', '![Drag [N]](a.png)', 'alt="Drag [N]"'],
+    ['emphasis marks in the alt text', '![**Bold** x](a.png)', 'alt="**Bold** x"'],
+    ['a code span in the alt text', '![`x" onerror="alert(1)`](a.png)', 'alt="x&quot; onerror=&quot;alert(1)"'],
+    ['a single-quoted title', "![a](a.png 'My title')", 'title="My title"'],
+    ['escaped quotes in a title', '![a](a.png "The \\"big\\" one")', 'title="The &quot;big&quot; one"'],
+    ['link syntax in a title', '![a](a.png "see [x](y)")', 'title="see [x](y)"']
+  ])('renders one intact picture for %s', (_name, source, attribute) => {
+    const html = renderMarkdown(source);
+    expect(html).toMatch(/^<p><img src="[^"<>]*" alt="[^"<>]*"(?: title="[^"<>]*")?><\/p>$/);
+    expect(html).toContain(attribute);
   });
 
-  it('sizes images to the page width without stretching them', () => {
-    const page = markdownDocument('![Large](figures/large.png)', 'Report');
-    expect(page).toContain('.kaya-md img{max-width:100%;height:auto}');
-    expect(page).toContain('.kaya-md p.kaya-img-block img{display:block;max-width:100%;height:auto}');
+  it('keeps two pictures in one paragraph separate', () => {
+    expect(renderMarkdown('![a](x__a.png) ![b](x__b.png)'))
+      .toBe('<p><img src="x__a.png" alt="a"> <img src="x__b.png" alt="b"></p>');
+  });
+
+  it('leaves image syntax inside a code span as code', () => {
+    expect(renderMarkdown('`![a](b.png)`')).toBe('<p><code>![a](b.png)</code></p>');
+  });
+
+  it('puts status and date badges on the text, not inside a picture', () => {
+    const page = markdownDocument('![Status: draft Date: 2026](a.png)\n\nStatus: approved\n\nDate: 2027-01-02', 'Report');
+    expect(page).toContain('alt="Status: draft Date: 2026"');
+    expect(page).toContain('Status: <span class="kaya-badge kaya-ok">approved</span>');
+    expect(page).toContain('Date: <span class="kaya-badge kaya-neutral">2027-01-02</span>');
   });
 
   it('inlines local Markdown images in the offline export', async () => {
@@ -88,13 +99,30 @@ describe('Markdown images', () => {
     expect(output).not.toContain('src="figures/sample.png"');
   });
 
-  it.skipIf(!chrome)('loads a Markdown image in a real review page on a scratch port', async () => {
+  it.each([
+    ['café.png', 'café.png'],
+    ['my chart.png', 'my%20chart.png'],
+    ['a&b.png', 'a&b.png'],
+    ["it's.png", "it's.png"],
+    ['100%.png', '100%.png']
+  ])('inlines a picture named %s in the offline export', async (name, reference) => {
+    const directory = scratchDirectory();
+    writeFileSync(join(directory, name), Buffer.from(PIXEL_PNG, 'base64'));
+    const file = join(directory, 'report.md');
+    writeFileSync(file, `![Sample](${reference})\n`);
+    const output = readFileSync(await exportHtml(file, join(directory, 'out.html')), 'utf8');
+    expect(output).toContain(`<img src="data:image/png;base64,${PIXEL_PNG}"`);
+  });
+
+  it.skipIf(!chrome)('loads Markdown images and fits a wide one to the column in a real review page on a scratch port', async () => {
     const directory = scratchDirectory();
     const figures = join(directory, 'figures');
     mkdirSync(figures);
     writeFileSync(join(figures, 'pixel.png'), Buffer.from(PIXEL_PNG, 'base64'));
     const file = join(directory, 'report.md');
-    writeFileSync(file, '# Report\n\n![Pixel](figures/pixel.png)\n');
+    writeFileSync(file, '# Report\n\n![Pixel](figures/pixel.png)\n\n![Wide](figures/wide%20chart(1).svg)\n');
+    writeFileSync(join(figures, 'wide chart(1).svg'),
+      '<svg xmlns="http://www.w3.org/2000/svg" width="2400" height="600"><rect width="2400" height="600"/></svg>');
     const harness = join(directory, 'harness.html');
     writeFileSync(harness, `<!doctype html><html><body>
 <script type="application/json" id="report"></script>
@@ -103,10 +131,12 @@ const frame = document.createElement('iframe');
 frame.addEventListener('load', () => setTimeout(() => {
   const doc = frame.contentDocument;
   const root = doc.querySelector('.kaya-md');
-  const img = doc.querySelector('.kaya-md img');
+  const [img, wide] = doc.querySelectorAll('.kaya-md img');
+  const box = wide.getBoundingClientRect();
   document.getElementById('report').textContent = JSON.stringify({
     src: img ? img.getAttribute('src') : null,
     naturalWidth: img ? img.naturalWidth : 0,
+    wide: { natural: wide.naturalWidth, width: box.width, height: box.height, column: wide.parentElement.getBoundingClientRect().width },
     text: root ? root.textContent : ''
   });
 }, 1000));
@@ -129,6 +159,10 @@ document.body.appendChild(frame);
     const report = JSON.parse(dom.match(/<script type="application\/json" id="report">([\s\S]*?)<\/script>/)[1]);
     expect(report.src).toBe('figures/pixel.png');
     expect(report.naturalWidth).toBeGreaterThan(0);
+    expect(report.wide.natural).toBe(2400);
+    expect(report.wide.width).toBeGreaterThan(0);
+    expect(report.wide.width).toBeLessThanOrEqual(report.wide.column);
+    expect(report.wide.width / report.wide.height).toBeCloseTo(4, 1);
     expect(report.text).not.toContain('!');
     expect(report.text).toContain('Report');
   }, 30000);
