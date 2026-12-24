@@ -330,7 +330,7 @@ export const OVERLAY_SCRIPT = `
       const it=state.queued[state.editing];
       it.note=note; it.display=note; it.agentText=note;
       it.attachments=(it.attachments||[]).concat(state.pendingAttachments.splice(0));
-      renderPending(); closePop();
+      renderPending(); markAsks(); closePop();
       if(sendNow) send(false);
       return;
     }
@@ -405,7 +405,7 @@ export const OVERLAY_SCRIPT = `
   }
   pendingEl.addEventListener('click', function(e){
     const x=e.target && e.target.getAttribute && e.target.getAttribute('data-i');
-    if(x!=null){ const gone=state.queued.splice(Number(x),1)[0]; renderPending(); if(gone&&gone.askId) markAsk(gone.askId); return; }
+    if(x!=null){ state.queued.splice(Number(x),1); renderPending(); markAsks(); return; }
     // Anywhere else on a queued note opens it for editing before it is sent.
     const item=e.target && e.target.closest && e.target.closest('[data-edit]');
     if(!item) return;
@@ -695,16 +695,30 @@ export const OVERLAY_SCRIPT = `
     }
     addQueued({ ref: label||id, note: askText(id,value), display: (label||id)+': '+value,
                 agentText: askText(id,value), selector:'[data-kaya-ask="'+id+'"]',
-                selectedText:null, askId:id, askValue:value });
+                selectedText:null, askId:id });
+    markAsks();
   }
-  // A button looks picked exactly when its answer is in the queue.
-  function markAsk(id){
+  // A button looks picked when the question's current answer begins with its option:
+  // the queued answer if there is one, otherwise the last one sent.
+  function currentAnswer(id){
     const item=state.queued.find(function(it){ return it.askId===id; });
+    if(item) return item.agentText;
+    const sent=(state.history||[]).filter(function(m){ return m.role==='you' && String(m.text).startsWith(askText(id,'')); }).pop();
+    return sent ? sent.text : '';
+  }
+  function markAsks(){
     document.querySelectorAll('[data-kaya-ask]').forEach(function(el){
-      if(el.getAttribute('data-kaya-ask')!==id) return;
-      el.querySelectorAll('.kaya-ask-opt').forEach(function(x){
-        x.classList.toggle('kaya-on', !!item && x.getAttribute('data-kaya-value')===item.askValue);
+      const id=el.getAttribute('data-kaya-ask'), answer=currentAnswer(id);
+      let picked=null;
+      const buttons=el.querySelectorAll('.kaya-ask-opt');
+      // Whole words only, and the longest match, so "no" is not picked by "not sure"
+      // and "patch" is not picked by "patch later" when both are options.
+      buttons.forEach(function(x){
+        const opt=x.getAttribute('data-kaya-value'), text=askText(id,opt);
+        if(!answer.startsWith(text) || /^[\\p{L}\\p{N}]/u.test(answer.slice(text.length))) return;
+        if(picked===null || opt.length>picked.length) picked=opt;
       });
+      buttons.forEach(function(x){ x.classList.toggle('kaya-on', x.getAttribute('data-kaya-value')===picked); });
     });
   }
   function hydrateAsks(){
@@ -740,8 +754,6 @@ export const OVERLAY_SCRIPT = `
         b.setAttribute('data-kaya-action','ask');
         b.setAttribute('data-kaya-value', opt);
         b.addEventListener('click', function(){
-          row.querySelectorAll('.kaya-ask-opt').forEach(function(x){ x.classList.remove('kaya-on'); });
-          b.classList.add('kaya-on');
           answerAsk(id, opt, label);
         });
         row.appendChild(b);
@@ -751,7 +763,7 @@ export const OVERLAY_SCRIPT = `
   }
   hydrateAsks();
   // The queue was restored before these buttons existed, so mark them now.
-  state.queued.forEach(function(it){ if(it.askId) markAsk(it.askId); });
+  markAsks();
   validateAnchors();
   let ofT=null;
   function scheduleOverflow(){ clearTimeout(ofT); ofT=setTimeout(checkOverflow, 250); }
@@ -955,12 +967,13 @@ export const OVERLAY_SCRIPT = `
   logEl.innerHTML='<div class="kaya-empty">No messages yet.<br>Flip on <b>Annotate</b>, click a box or select some text, add a note, then <b>Send to Agent</b>.</div>';
   async function refresh(){
     try{ const r=await fetch(base+'/state?client='+clientId+'&staged='+state.queued.length); if(!r.ok) return; const d=await r.json();
-      renderHistory(d.history||[], d.presence);
+      state.history=d.history||[];
+      renderHistory(state.history, d.presence); markAsks();
       renderPresence(d.presence);
       state.ended=Boolean(d.ended); applyEnded();
       state.elsewhere = d.stagedElsewhere||0;
       renderOtherTabs(d);
-      state.agentReplies = (d.history||[]).filter(function(m){ return m.role==='agent'; }).length;
+      state.agentReplies = state.history.filter(function(m){ return m.role==='agent'; }).length;
       if(state.seenReplies==null || !convo.classList.contains('kaya-collapsed')) markRepliesSeen();
       state.unseenReplies = Math.max(0, state.agentReplies-state.seenReplies);
       syncConvoBtn();

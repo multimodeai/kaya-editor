@@ -1651,6 +1651,75 @@ window.addEventListener('load', async () => {
     expect(after).toEqual(before);
   }, 30000);
 
+  it.skipIf(!chrome)('regression: a sent answer still looks picked after a reload', async () => {
+    const dom = await servedDom(`<!doctype html><html><body><main>${APPROACH}
+<script type="application/json" id="report"></script></main><script>
+${HELPERS}
+window.addEventListener('load', async () => {
+  await wait(500);
+  const saved = sessionStorage.getItem('before-reload');
+  if (!saved) {
+    const first = await pick('patch');
+    document.querySelector('#kaya-convo [data-send]').click();
+    await wait(1000);
+    const second = await pick('rewrite');
+    document.querySelector('#kaya-convo [data-send]').click();
+    await wait(1000);
+    sessionStorage.setItem('before-reload', JSON.stringify({ first, second, unsent: staged() }));
+    location.reload();
+    return;
+  }
+  await wait(1000);
+  const reloaded = { look: look(), staged: staged() };
+  await pick('leave it');
+  document.querySelector('#kaya-convo .kaya-pi-x').click();
+  await wait(400);
+  document.getElementById('report').textContent = JSON.stringify({ ...JSON.parse(saved), reloaded, removed: look() });
+});
+</script></body></html>`);
+    const { first, second, unsent, reloaded, removed } = pageReport(dom);
+    expect(second.look[0].fill).not.toBe(first.look[0].fill);
+    expect(unsent).toEqual([]);
+    expect(reloaded).toEqual({ look: second.look, staged: [] });
+    // removing an unsent change of mind goes back to the answer the agent has
+    expect(removed).toEqual(second.look);
+  }, 30000);
+
+  it.skipIf(!chrome)('regression: editing a queued answer marks the option the edited text begins with', async () => {
+    const dom = await servedDom(`<!doctype html><html><body><main>
+<div data-kaya-ask="approach" data-kaya-options="rewrite|patch|patch later|no"></div>
+<script type="application/json" id="report"></script></main><script>
+${HELPERS}
+async function edit(text){
+  document.querySelector('#kaya-convo [data-edit]').click();
+  document.querySelector('#kaya-pop textarea').value = text;
+  document.querySelector('#kaya-pop [data-pop-queue]').click();
+  await wait(400);
+  return { look: look(), staged: staged() };
+}
+window.addEventListener('load', async () => {
+  await wait(500);
+  const none = look();
+  const picks = {};
+  for (const opt of ['rewrite', 'patch', 'patch later']) picks[opt] = (await pick(opt === 'patch later' ? 'patch l' : opt)).look;
+  await pick('rewrite');
+  const edits = {
+    remark: await edit('[ask] approach = rewrite, but keep the tests'),
+    moved: await edit('[ask] approach = patch'),
+    longer: await edit('[ask] approach = patch later'),
+    other: await edit('[ask] approach = not sure yet'),
+  };
+  document.getElementById('report').textContent = JSON.stringify({ none, picks, edits });
+});
+</script></body></html>`);
+    const { none, picks, edits } = pageReport(dom);
+    expect(picks.rewrite).not.toEqual(none);
+    expect(edits.remark).toEqual({ look: picks.rewrite, staged: ['[ask] approach = rewrite, but keep the tests'] });
+    expect(edits.moved).toEqual({ look: picks.patch, staged: ['[ask] approach = patch'] });
+    expect(edits.longer).toEqual({ look: picks['patch later'], staged: ['[ask] approach = patch later'] });
+    expect(edits.other).toEqual({ look: none, staged: ['[ask] approach = not sure yet'] });
+  }, 30000);
+
   it('kaya --help tells agents to mark the recommended option instead of writing it into the text', async () => {
     const { code, stdout } = await kaya(['--help']);
     expect(code).toBe(0);
