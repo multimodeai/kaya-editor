@@ -69,6 +69,16 @@ describe('Markdown images', () => {
     expect(html).toContain(attribute);
   });
 
+  it.each([
+    ['address', (long) => [`![a](data:image/png;base64,${long})`, `<p><img src="data:image/png;base64,${long}" alt="a"></p>`]],
+    ['parenthesised address', (long) => [`![a](f(${long}).png)`, `<p><img src="f(${long}).png" alt="a"></p>`]],
+    ['alt text', (long) => [`![${long}](a.png)`, `<p><img src="a.png" alt="${long}"></p>`]],
+    ['title', (long) => [`![a](a.png "${long}")`, `<p><img src="a.png" alt="a" title="${long}"></p>`]]
+  ])('renders a picture with a 12 million character %s', (_name, build) => {
+    const [source, expected] = build('A'.repeat(12_000_000));
+    expect(renderMarkdown(source) === expected).toBe(true);
+  }, 30000);
+
   it('keeps two pictures in one paragraph separate', () => {
     expect(renderMarkdown('![a](x__a.png) ![b](x__b.png)'))
       .toBe('<p><img src="x__a.png" alt="a"> <img src="x__b.png" alt="b"></p>');
