@@ -175,7 +175,8 @@ Node >= 22. Runtime dependencies: `axi-sdk-js` (the shared AXI runtime) and
 
 KAYA serves the file through a local server rooted at that file's own directory.
 Put images, CSS and fonts alongside the artifact and reference them with relative
-paths, never a leading `/`.
+paths, never a leading `/`. In Markdown, `![alt](figures/name.png)` shows as a
+picture, scaled down to fit the page.
 
 ## Licence
 
