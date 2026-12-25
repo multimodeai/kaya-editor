@@ -88,6 +88,7 @@ export const OVERLAY_SCRIPT = `
     + '<div class="kaya-composer"><textarea data-input placeholder="Write a message for the agent..."></textarea>'
     + '<div class="kaya-atterror" data-att-error></div>'
     + '<div class="kaya-sendhint" data-sendhint></div>'
+    + '<div class="kaya-endedline" data-endedline role="status"></div>'
     + '<div class="kaya-send-row"><button class="kaya-btn-primary" data-send>Send to Agent</button><button class="kaya-btn-ghost" data-end>Send &amp; End</button></div></div>';
 
   root.appendChild(nav); root.appendChild(hl); root.appendChild(pop); root.appendChild(convo);
@@ -101,6 +102,7 @@ export const OVERLAY_SCRIPT = `
   const logEl = q('[data-log]'); const composerInput = q('[data-input]'); const pendingEl = q('[data-pending]'); const countEl = q('[data-count]');
   const presenceEl = q('[data-presence]'); const noListenEl = q('[data-nolisten]');
   const connNoticeEl = q('[data-connnotice]'); const composerError = q('[data-att-error]');
+  const endedEl = q('[data-endedline]');
   const annBox = nav.querySelector('[data-kaya-annotate-toggle]');
   const overflowBtn = nav.querySelector('[data-overflow]');
   if(overflowBtn) overflowBtn.addEventListener('click', cycleOverflow);
@@ -338,6 +340,7 @@ export const OVERLAY_SCRIPT = `
     popQueueBtn.textContent = editing ? 'Save' : 'Queue';
     if(state.showAttachCount) state.showAttachCount();
     pop.classList.add('kaya-show');
+    renderEndedLine();
     const pw=pop.offsetWidth||322, ph=pop.offsetHeight||190;
     let px=Math.min(x, window.innerWidth-pw-12); px=Math.max(12, px);
     let py=Math.min(y+10, window.innerHeight-ph-12); py=Math.max(60, py);
@@ -353,6 +356,7 @@ export const OVERLAY_SCRIPT = `
       state.pendingAttachments.length=0;
       if(state.showAttachCount) state.showAttachCount();
     }
+    renderEndedLine();
   }
   pop.querySelector('[data-pop-cancel]').addEventListener('click', closePop);
   const popQueueBtn=pop.querySelector('[data-pop-queue]');
@@ -434,6 +438,7 @@ export const OVERLAY_SCRIPT = `
     countEl.classList.toggle('kaya-on', state.queued.length>0);
     if(!state.queued.length) state.sendFailed='';
     renderConnectionNotice();
+    renderEndedLine();
     pendingEl.innerHTML=state.queued.map(function(it,i){
       const st = it.anchorState||'ok';
       const badge = st==='stale' ? '<span class="kaya-pi-badge kaya-stale">anchor lost</span>'
@@ -546,6 +551,7 @@ export const OVERLAY_SCRIPT = `
     const take=async function(e){
       const files=attachmentsFrom(e); if(!files.length) return;
       e.preventDefault();
+      if(el.readOnly) return;
       showError(errorEl, '');
       for(let i=0;i<files.length;i++){
         const a=await uploadAttachment(files[i]);
@@ -627,6 +633,7 @@ export const OVERLAY_SCRIPT = `
     if(v.draft && composerInput && !composerInput.value){ composerInput.value=v.draft; }
   })();
   if(composerInput){ composerInput.addEventListener('input', saveStage); }
+  popInput.addEventListener('input', renderEndedLine);
   (function wirePasteTargets(){
     const popAtt=pop.querySelector('[data-pop-att]');
     const show=function(){
@@ -668,14 +675,34 @@ export const OVERLAY_SCRIPT = `
   });
 
   const sendBtn=q('[data-send]'); const endBtn=q('[data-end]');
+  // An ended review says so beside the greyed-out buttons, and says what became
+  // of anything typed but not sent.
+  function renderEndedLine(){
+    let text='';
+    if(state.ended){
+      const popOpen=pop.classList.contains('kaya-show');
+      const editing=state.editing!=null && state.queued[state.editing];
+      let n=state.queued.length;
+      if(popOpen && !editing && popInput.value.trim()) n++;
+      if(composerInput.value.trim()) n++;
+      text='This review has ended. '+(n
+        ? 'Your '+(n===1 ? 'unsent note is' : n+' unsent notes are')+' kept here. Reopen the review to send '+(n===1 ? 'it' : 'them')+': run kaya <file> --reopen.'
+        : 'To reopen it, run kaya <file> --reopen.');
+    }
+    // Rewritten only on change, so a screen reader hears it once.
+    if(endedEl.textContent!==text) showError(endedEl, text);
+  }
   // Once the review is ended (Send & End, or ended elsewhere) the agent stops
   // polling, so anything typed here would queue with nobody listening. Reflect
-  // that: disable the composer and say how to continue.
+  // that: lock the composer and say how to continue.
   function applyEnded(){
     const e=state.ended;
-    composerInput.disabled=e; sendBtn.disabled=e; endBtn.disabled=e;
-    composerInput.placeholder = e ? 'Review ended - run kaya again to reopen and continue.' : 'Write a message for the agent...';
+    // A half-typed note stays selectable for copying: read-only, not disabled.
+    composerInput.readOnly=e; composerInput.disabled=e && !composerInput.value;
+    sendBtn.disabled=e; endBtn.disabled=e;
+    composerInput.placeholder = e ? 'Review ended - run kaya <file> --reopen to continue.' : 'Write a message for the agent...';
     convo.classList.toggle('kaya-ended', e);
+    renderEndedLine();
   }
   sendBtn.addEventListener('click', function(){ send(false); });
   endBtn.addEventListener('click', function(){ send(true); });
