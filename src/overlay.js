@@ -640,7 +640,6 @@ export const OVERLAY_SCRIPT = `
       const n=state.pendingAttachments.length;
       if(popAtt) popAtt.textContent = n ? ' \\u00b7 ' + n + ' image' + (n===1?'':'s') + ' attached' : '';
       countEl.classList.toggle('kaya-on', state.queued.length>0 || n>0);
-      renderEndedLine();
     };
     wireAttach(popInput, show, popError);
     wireAttach(composerInput, show, composerError);
@@ -684,14 +683,14 @@ export const OVERLAY_SCRIPT = `
   function renderEndedLine(){
     let text='';
     if(state.ended){
-      const popOpen=pop.classList.contains('kaya-show'), images=state.pendingAttachments.length>0;
+      const popOpen=pop.classList.contains('kaya-show');
       const editing=state.editing!=null && state.queued[state.editing];
       let n=state.queued.length;
-      if(popOpen && !editing && (popInput.value.trim() || images)) n++;
-      if(composerInput.value.trim() || (images && !popOpen)) n++;
+      if(popOpen && !editing && popInput.value.trim()) n++;
+      if(composerInput.value.trim()) n++;
       text='This review has ended. '+(n
-        ? 'Your '+(n===1 ? 'unsent note is' : n+' unsent notes are')+' kept here. Reopen the review to send '+(n===1 ? 'it' : 'them')+': run kaya again.'
-        : 'To reopen it, run kaya again.');
+        ? 'Your '+(n===1 ? 'unsent note is' : n+' unsent notes are')+' kept here. Reopen the review to send '+(n===1 ? 'it' : 'them')+': run kaya <file> --reopen.'
+        : 'To reopen it, run kaya <file> --reopen.');
     }
     // Rewritten only on change, so a screen reader hears it once.
     if(endedEl.textContent!==text) showError(endedEl, text);
@@ -701,7 +700,7 @@ export const OVERLAY_SCRIPT = `
     // A half-typed note stays selectable for copying: read-only, not disabled.
     composerInput.readOnly=e; composerInput.disabled=e && !composerInput.value;
     sendBtn.disabled=e; endBtn.disabled=e;
-    composerInput.placeholder = e ? 'Review ended - run kaya again to reopen and continue.' : 'Write a message for the agent...';
+    composerInput.placeholder = e ? 'Review ended - run kaya <file> --reopen to continue.' : 'Write a message for the agent...';
     convo.classList.toggle('kaya-ended', e);
     renderEndedLine();
   }

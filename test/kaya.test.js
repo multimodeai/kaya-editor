@@ -2311,7 +2311,7 @@ describe('an ended review says so in the conversation panel', () => {
 </script></body></html>`);
     const report = JSON.parse((dom.match(/<script type="application\/json" id="report">([\s\S]*?)<\/script>/) || [])[1] || '{}');
     expect(report.before.line).toBe('');
-    expect(report.ended.line).toBe('This review has ended. Your unsent note is kept here. Reopen the review to send it: run kaya again.');
+    expect(report.ended.line).toBe('This review has ended. Your unsent note is kept here. Reopen the review to send it: run kaya <file> --reopen.');
     expect(report.ended).toMatchObject({ value: 'half-typed note', selected: 'half-typed note', disabled: false, readOnly: true, sendDisabled: true });
     expect(report.reopened).toMatchObject({ line: '', value: 'half-typed note', readOnly: false, sendDisabled: false });
   }, 30000);
@@ -2576,7 +2576,7 @@ const orig = window.fetch;
     expect(r).toEqual({ run: 2, held: '\u00b7 1 image attached', pending: 0 });
   }, 30000);
 
-  it.skipIf(!chrome)('an ended review counts a note and image still in the note box, and keeps the image when queued', async () => {
+  it.skipIf(!chrome)('an ended review counts typed text in the note box but not an image alone, and keeps the image when queued', async () => {
     const r = await reported(`
   await wait(600);
   const line = () => shown($('#kaya-convo [data-endedline]'));
@@ -2591,6 +2591,7 @@ const orig = window.fetch;
   const empty = line();
   drop($('#kaya-pop [data-pop-input]'), [1000]);
   await attached();
+  await wait(1400);
   const image = line();
   $('#kaya-pop [data-pop-input]').value = 'with image';
   $('#kaya-pop [data-pop-queue]').click();
@@ -2604,9 +2605,9 @@ const orig = window.fetch;
   $('#kaya-convo [data-send]').click();
   await wait(800);
   report({ typed, cancelled, empty, image, queued, editing, reopened });`);
-    const none = 'This review has ended. To reopen it, run kaya again.';
-    const one = 'This review has ended. Your unsent note is kept here. Reopen the review to send it: run kaya again.';
-    expect(r).toEqual({ typed: one, cancelled: none, empty: none, image: one, queued: one, editing: one, reopened: '' });
+    const none = 'This review has ended. To reopen it, run kaya <file> --reopen.';
+    const one = 'This review has ended. Your unsent note is kept here. Reopen the review to send it: run kaya <file> --reopen.';
+    expect(r).toEqual({ typed: one, cancelled: none, empty: none, image: none, queued: one, editing: one, reopened: '' });
     const sent = activeServers.at(-1).queue;
     expect(sent).toHaveLength(1);
     expect(sent[0].attachments).toHaveLength(1);
