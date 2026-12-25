@@ -2311,8 +2311,7 @@ describe('an ended review says so in the conversation panel', () => {
 </script></body></html>`);
     const report = JSON.parse((dom.match(/<script type="application\/json" id="report">([\s\S]*?)<\/script>/) || [])[1] || '{}');
     expect(report.before.line).toBe('');
-    expect(report.ended.line).toContain('This review has ended. Notes can no longer be sent.');
-    expect(report.ended.line).toContain('The note in the box was not sent.');
+    expect(report.ended.line).toBe('This review has ended. Your unsent note is kept here. Reopen the review to send it: run kaya again.');
     expect(report.ended).toMatchObject({ value: 'half-typed note', selected: 'half-typed note', disabled: false, readOnly: true, sendDisabled: true });
     expect(report.reopened).toMatchObject({ line: '', value: 'half-typed note', readOnly: false, sendDisabled: false });
   }, 30000);
@@ -2575,6 +2574,42 @@ const orig = window.fetch;
   await wait(2500);
   report({ run, reloaded: false });`);
     expect(r).toEqual({ run: 2, held: '\u00b7 1 image attached', pending: 0 });
+  }, 30000);
+
+  it.skipIf(!chrome)('an ended review counts a note and image still in the note box, and keeps the image when queued', async () => {
+    const r = await reported(`
+  await wait(600);
+  const line = () => shown($('#kaya-convo [data-endedline]'));
+  await openBox();
+  $('#kaya-pop [data-pop-input]').value = 'half-typed';
+  await orig('/__kaya/end', { method: 'POST' });
+  await wait(1800);
+  const typed = line();
+  $('#kaya-pop [data-pop-cancel]').click();
+  const cancelled = line();
+  await openBox();
+  const empty = line();
+  drop($('#kaya-pop [data-pop-input]'), [1000]);
+  await attached();
+  const image = line();
+  $('#kaya-pop [data-pop-input]').value = 'with image';
+  $('#kaya-pop [data-pop-queue]').click();
+  const queued = line();
+  $('#kaya-convo .kaya-pitem').click();
+  const editing = line();
+  $('#kaya-pop [data-pop-cancel]').click();
+  await orig('/__kaya/reopen', { method: 'POST' });
+  await wait(1800);
+  const reopened = line();
+  $('#kaya-convo [data-send]').click();
+  await wait(800);
+  report({ typed, cancelled, empty, image, queued, editing, reopened });`);
+    const none = 'This review has ended. To reopen it, run kaya again.';
+    const one = 'This review has ended. Your unsent note is kept here. Reopen the review to send it: run kaya again.';
+    expect(r).toEqual({ typed: one, cancelled: none, empty: none, image: one, queued: one, editing: one, reopened: '' });
+    const sent = activeServers.at(-1).queue;
+    expect(sent).toHaveLength(1);
+    expect(sent[0].attachments).toHaveLength(1);
   }, 30000);
 
   it.skipIf(!chrome)('regression: a refused image stays reported after check-ins and after another image succeeds', async () => {

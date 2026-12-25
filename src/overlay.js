@@ -340,6 +340,7 @@ export const OVERLAY_SCRIPT = `
     popQueueBtn.textContent = editing ? 'Save' : 'Queue';
     if(state.showAttachCount) state.showAttachCount();
     pop.classList.add('kaya-show');
+    renderEndedLine();
     const pw=pop.offsetWidth||322, ph=pop.offsetHeight||190;
     let px=Math.min(x, window.innerWidth-pw-12); px=Math.max(12, px);
     let py=Math.min(y+10, window.innerHeight-ph-12); py=Math.max(60, py);
@@ -355,6 +356,7 @@ export const OVERLAY_SCRIPT = `
       state.pendingAttachments.length=0;
       if(state.showAttachCount) state.showAttachCount();
     }
+    renderEndedLine();
   }
   pop.querySelector('[data-pop-cancel]').addEventListener('click', closePop);
   const popQueueBtn=pop.querySelector('[data-pop-queue]');
@@ -549,7 +551,7 @@ export const OVERLAY_SCRIPT = `
     const take=async function(e){
       const files=attachmentsFrom(e); if(!files.length) return;
       e.preventDefault();
-      if(state.ended) return;
+      if(el.readOnly) return;
       showError(errorEl, '');
       for(let i=0;i<files.length;i++){
         const a=await uploadAttachment(files[i]);
@@ -631,12 +633,14 @@ export const OVERLAY_SCRIPT = `
     if(v.draft && composerInput && !composerInput.value){ composerInput.value=v.draft; }
   })();
   if(composerInput){ composerInput.addEventListener('input', saveStage); }
+  popInput.addEventListener('input', renderEndedLine);
   (function wirePasteTargets(){
     const popAtt=pop.querySelector('[data-pop-att]');
     const show=function(){
       const n=state.pendingAttachments.length;
       if(popAtt) popAtt.textContent = n ? ' \\u00b7 ' + n + ' image' + (n===1?'':'s') + ' attached' : '';
       countEl.classList.toggle('kaya-on', state.queued.length>0 || n>0);
+      renderEndedLine();
     };
     wireAttach(popInput, show, popError);
     wireAttach(composerInput, show, composerError);
@@ -680,15 +684,14 @@ export const OVERLAY_SCRIPT = `
   function renderEndedLine(){
     let text='';
     if(state.ended){
-      text='This review has ended. Notes can no longer be sent.';
-      const n=state.queued.length, unsent=[];
-      if(composerInput.value.trim()) unsent.push('the note in the box');
-      if(n) unsent.push(n===1 ? '1 queued note' : n+' queued notes');
-      if(unsent.length){
-        const what=unsent.join(' and ');
-        text+='\\n'+what.charAt(0).toUpperCase()+what.slice(1)+(unsent.length>1||n>1 ? ' were' : ' was')+' not sent. You can still copy '
-          +(unsent.length>1||n>1 ? 'them' : 'it')+'.';
-      }
+      const popOpen=pop.classList.contains('kaya-show'), images=state.pendingAttachments.length>0;
+      const editing=state.editing!=null && state.queued[state.editing];
+      let n=state.queued.length;
+      if(popOpen && !editing && (popInput.value.trim() || images)) n++;
+      if(composerInput.value.trim() || (images && !popOpen)) n++;
+      text='This review has ended. '+(n
+        ? 'Your '+(n===1 ? 'unsent note is' : n+' unsent notes are')+' kept here. Reopen the review to send '+(n===1 ? 'it' : 'them')+': run kaya again.'
+        : 'To reopen it, run kaya again.');
     }
     // Rewritten only on change, so a screen reader hears it once.
     if(endedEl.textContent!==text) showError(endedEl, text);
