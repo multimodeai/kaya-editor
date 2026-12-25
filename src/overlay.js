@@ -675,9 +675,6 @@ export const OVERLAY_SCRIPT = `
   });
 
   const sendBtn=q('[data-send]'); const endBtn=q('[data-end]');
-  // Once the review is ended (Send & End, or ended elsewhere) the agent stops
-  // polling, so anything typed here would queue with nobody listening. Reflect
-  // that: disable the composer and say how to continue.
   // An ended review says so beside the greyed-out buttons, and says what became
   // of anything typed but not sent.
   function renderEndedLine(){
@@ -695,6 +692,9 @@ export const OVERLAY_SCRIPT = `
     // Rewritten only on change, so a screen reader hears it once.
     if(endedEl.textContent!==text) showError(endedEl, text);
   }
+  // Once the review is ended (Send & End, or ended elsewhere) the agent stops
+  // polling, so anything typed here would queue with nobody listening. Reflect
+  // that: lock the composer and say how to continue.
   function applyEnded(){
     const e=state.ended;
     // A half-typed note stays selectable for copying: read-only, not disabled.

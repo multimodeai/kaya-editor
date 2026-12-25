@@ -116,7 +116,8 @@ typed. Notes that arrived but had not reached the agent yet are kept on disk.
 Staging is cleared only after a send succeeds; if one fails, the page says why and
 keeps the notes. `kaya stop` and `kaya end` refuse while you still have notes you
 have not sent, or sent notes the agent has not collected yet. An ended review
-accepts no more notes until it is reopened.
+accepts no more notes until it is reopened; the conversation panel says so, and
+keeps any note you had not sent.
 
 ### Every note gets an answer
 
